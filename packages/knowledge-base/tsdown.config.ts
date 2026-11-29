@@ -108,19 +108,27 @@ function reactIconsEsm(): BuildPlugin {
 }
 
 /**
- * Resolve the borrowed better-sidebar source imports against the local fork.
+ * Resolve the borrowed better-sidebar source imports against the installed package.
  *
  * `dsh-better-sidebar/src/...` is type-stubbed in the workspace tsconfig so `tsc`
  * can check this package without the fork on disk. The BUNDLER, however, needs the
  * real modules: it inlines `FileTree`, `referenceInChat` and the address helpers
- * into the client bundle. Resolving them to the sibling checkout keeps the bundle
- * honest instead of failing on the type stub's missing value exports.
+ * into the client bundle, together with the CSS those modules import. Resolving
+ * them to the installed `dsh-better-sidebar` (the devDependency pin) keeps the
+ * bundled CSS identical to the sidebar the profile actually mounts; a sibling
+ * checkout of a different lineage would inject that lineage's global guide
+ * overrides into this bundle and crush the mounted sidebar's start page.
  */
 function betterSidebarSource(): BuildPlugin {
-  const root = '/root/projects/DSH-better-sidebar/src'
+  const root = resolvePath(process.cwd(), 'node_modules', 'dsh-better-sidebar', 'src')
+  // The borrowed file tree imports `clsx`, which neither better-sidebar lineage
+  // declares as a dependency; resolve it from this package so it is inlined
+  // instead of becoming a runtime `require` the module table cannot serve.
+  const clsxEntry = resolvePath(process.cwd(), 'node_modules', 'clsx', 'dist', 'clsx.mjs')
   return {
     name: 'dsh-kb-better-sidebar-source',
     resolveId(source: string) {
+      if (source === 'clsx') return clsxEntry
       if (!source.startsWith('dsh-better-sidebar/src/')) return null
       return resolvePath(root, source.slice('dsh-better-sidebar/src/'.length))
     },
@@ -139,7 +147,18 @@ function cssModules(): BuildPlugin {
       if (!virtualId.startsWith(CSS_VIRTUAL_PREFIX)) return null
       const fileId = virtualId.slice(CSS_VIRTUAL_PREFIX.length, -CSS_VIRTUAL_SUFFIX.length)
       this.addWatchFile(fileId)
-      const source = await readFile(fileId)
+      let source = await readFile(fileId)
+      // Borrowed better-sidebar CSS carries global `[data-sidebar-right-guide]`
+      // overrides sized for the narrow right-panel guide. The full-page start
+      // guide of newer better-sidebar builds marks itself with
+      // `data-dsh-guide-grid` and reuses the same attribute; exclude it so the
+      // borrowed panel geometry cannot crush the mounted sidebar's start page.
+      if (fileId.includes('better-sidebar')) {
+        source = Buffer.from(source.toString('utf8').replaceAll(
+          '[data-sidebar-right-guide]',
+          '[data-sidebar-right-guide]:not([data-dsh-guide-grid])',
+        ))
+      }
       const { code, exports: cssExports } = transform({
         filename: fileId,
         code: source,
