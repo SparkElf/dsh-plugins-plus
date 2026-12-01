@@ -29,7 +29,9 @@ Plus profile 挂载本软件包的 Host 入口，并提供 `dsh-plus-supervisor`
 
 使用 `dsh-plus-supervisor --manifest <path>` 启动 Supervisor。同一可执行文件还接受放在 `--manifest` 前的 `status`、`start`、`stop`、`restart` 和 `rebuild-and-restart`。进度页监听配置的 `supervisorPort`，展示 process、build、capture 和 recovery 阶段。
 
-一次重启依次执行：可选构建、捕获当前运行中的顶层 Session ID、停止旧进程、启动配置的命令、等待 Web 端口，然后排入恢复提示词。普通启动、停止、进程崩溃和网络重连不会发送恢复消息。
+一次重启依次执行：可选构建、捕获当前运行中的顶层 Session ID、停止旧进程、启动配置的命令、等待 Web 端口，然后排入恢复提示词。**daemon 自身的任何优雅停止（含 systemctl restart / SIGTERM）也会在拆 web 前捕获 Session 并落盘 recovery-pending.json，下次启动自动恢复**；systemd 单元管理的是 daemon 而非 web，故单元重启同样不丢会话。仅进程崩溃（来不及捕获）与网络重连不发恢复消息。
+
+部署注意：systemd 单元须设 `KillMode=process`（见 `systemd/deepseek-harness-plus.killmode.conf`），否则默认 control-group 会在 stop 时同时杀 web，daemon 来不及 capture。安装：`cp systemd/deepseek-harness-plus.killmode.conf /etc/systemd/system/deepseek-harness-plus.service.d/killmode.conf && systemctl daemon-reload`。
 
 ### 模型体验
 
@@ -42,7 +44,7 @@ Plus profile 挂载本软件包的 Host 入口，并提供 `dsh-plus-supervisor`
 
 ## English
 
-This package joins two process roles under one npm release: a Host Cordis plugin exposes the current running top-level Session set and admits recovery prompts, while a plain Node Supervisor starts, stops, rebuilds, and restarts one explicitly described Plus Web runtime. A controlled restart captures running Sessions immediately before shutdown and queues one recovery message in each after the replacement runtime listens.
+This package joins two process roles under one npm release: a Host Cordis plugin exposes the current running top-level Session set and admits recovery prompts, while a plain Node Supervisor starts, stops, rebuilds, and restarts one explicitly described Plus Web runtime. A controlled restart captures running Sessions immediately before shutdown and queues one recovery message in each after the replacement runtime listens. Any graceful daemon shutdown (including `systemctl restart` / SIGTERM) likewise captures Sessions to `recovery-pending.json` before tearing the web down and recovers them on next start; the systemd unit manages the daemon, not the web. Only crashes (no chance to capture) and network reconnects send no recovery message.
 
 ### Usage
 
@@ -69,7 +71,7 @@ The Plus profile mounts the package's Host entry and provides the `dsh-plus-supe
 
 Start the Supervisor with `dsh-plus-supervisor --manifest <path>`. The same executable accepts `status`, `start`, `stop`, `restart`, and `rebuild-and-restart` before `--manifest`. The progress page listens on the configured `supervisorPort` and reports process, build, capture, and recovery phases.
 
-A restart performs one ordered operation: optional build, capture the current running top-level Session IDs, stop the old process, start the configured command, wait for its Web port, and queue the recovery prompt. Ordinary start, stop, process crash, and network reconnect do not send recovery messages.
+A restart performs one ordered operation: optional build, capture the current running top-level Session IDs, stop the old process, start the configured command, wait for its Web port, and queue the recovery prompt. Any graceful daemon shutdown (systemctl restart / SIGTERM) also captures Sessions to recovery-pending.json before tearing the web down and recovers them on next start, because the systemd unit manages the daemon rather than the web. Only process crashes (no chance to capture) and network reconnects send no recovery message.
 
 ### Model Experience
 
