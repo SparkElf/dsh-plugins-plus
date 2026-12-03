@@ -53,8 +53,19 @@ export function apply(ctx: Context): void {
         const input = await readRequest(request)
         if (input.operation === 'capture') {
           const listed = await ctx.sessionController.list({}, new AbortController().signal)
+          // Recover running sessions, all subagent sessions (an idle child waiting on
+          // its parent is unfinished work), and root sessions with recent activity
+          // (idle mid-task conversations). Ancient finished sessions are skipped so a
+          // restart does not wake the entire history. The recovery prompt is
+          // idempotent ("confirm completed work, continue remaining; reply done if
+          // finished"), so waking a recently-finished session is harmless.
+          const recentCutoff = Date.now() - 15 * 60 * 1000
           const sessionIds = listed.items
-            .filter(item => item.running && item.origin !== 'subagent')
+            .filter(item => {
+              if (item.running || item.origin === 'subagent') return true
+              const updated = new Date(item.updatedAt as string | number | Date).getTime()
+              return Number.isFinite(updated) && updated >= recentCutoff
+            })
             .map(item => item.sessionId)
           json(response, 200, { sessionIds })
           return

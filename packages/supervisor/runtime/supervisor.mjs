@@ -1,7 +1,7 @@
 /** Out-of-process owner for one materialized Plus Web runtime. */
 
 import { spawn } from 'node:child_process'
-import { closeSync, existsSync, openSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readFileSync, writeSync, writeFileSync } from 'node:fs'
 import { mkdir, unlink } from 'node:fs/promises'
 import { createServer, connect } from 'node:net'
 import { dirname, join } from 'node:path'
@@ -519,6 +519,20 @@ class RuntimeSupervisor {
     })
   }
 
+  recoveryPendingPath() {
+    return join(this.manifest.dshHome, 'supervisor', 'recovery-pending.json')
+  }
+
+  /** Recover sessions captured by a previous daemon shutdown (systemctl restart etc.). */
+  async recoverPendingSessions() {
+    const pending = this.recoveryPendingPath()
+    if (!existsSync(pending)) return
+    let ids = []
+    try { ids = JSON.parse(readFileSync(pending, 'utf8')).sessionIds ?? [] } catch {}
+    try { await unlink(pending) } catch {}
+    if (ids.length > 0) await this.recoverSessions(ids)
+  }
+
   close() {
     if (this.closing !== undefined) return this.closing
     this.closing = (async () => {
@@ -532,6 +546,15 @@ class RuntimeSupervisor {
       this.buildProcess = undefined
       this.cancelRespawn()
       if (build !== undefined) await this.stopProcess(build)
+      // Capture live sessions BEFORE tearing the web down so any daemon shutdown
+      // (systemctl restart / SIGTERM) recovers them on next start. systemctl manages
+      // the daemon, not the web; the daemon owns session recovery across its restarts.
+      if (this.running || await this.portOpen()) {
+        try {
+          const ids = await this.captureRunningSessions()
+          writeFileSync(this.recoveryPendingPath(), JSON.stringify({ sessionIds: ids }))
+        } catch {}
+      }
       await this.stop()
       if (this.logHandle !== undefined) closeSync(this.logHandle)
       await new Promise(resolve => this.server?.close(() => resolve()))
@@ -550,6 +573,7 @@ export async function runSupervisor(manifestPath) {
   const supervisor = new RuntimeSupervisor(manifestPath)
   await supervisor.listen()
   if (!supervisor.running) await supervisor.startWeb()
+  await supervisor.recoverPendingSessions()
   const close = () => {
     void supervisor.close()
       .catch(error => { console.error('[plus-supervisor] shutdown failed', error) })
