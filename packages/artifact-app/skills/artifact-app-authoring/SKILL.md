@@ -55,7 +55,7 @@ metadata:
 - 删除或改写 `window.artifactApp`、`data-slot` 标记、模板的 required markers。
 - 写 `/workspace/artifact-apps/` 之外的文件。
 - 调 auth、用户 / 角色 / 部门管理、工作区生命周期接口。
-- 未经用户确认调 `cockpit_publish` / `cockpit_delete` / `cockpit_grant`。
+- 未经用户确认调 `cockpit_publish` / `cockpit_delete` / `cockpit_grant` / `cockpit_share`。
 
 ## 四、流程
 
@@ -67,7 +67,8 @@ metadata:
 6. **改**：用户提修改就直接改同一个 HTML 文件，重新打开/刷新预览。
 7. **改刷新频率 / 保持连接**：用户说「每分钟刷一次」→ `cockpit_update` 改 `refresh_interval_seconds`；说「打开后保持连接」→ `keep_connection=true`。默认保持连接是 false，不要主动打开。
 8. **发布**：用户确认后 `cockpit_publish({ html_path, name?, description?, catalog?, template_id?, template_version?, artifact_id? })`。不带 `artifact_id` 是新建发布；带 `artifact_id` 是发新版本。
-9. **分享**：用户明确指定主体后才 `cockpit_grant`；删除必须先让用户确认，`cockpit_delete` 会再走一次插件审批。
+9. **分享**：用户明确指定主体后才 `cockpit_grant`；用户明确要外链时才 `cockpit_share`（create/list/update/revoke，
+   打开需登录万相、只读、可设有效期/次数/吊销），绝不自动分享；删除必须先让用户确认，`cockpit_delete` 会再走一次插件审批。
 
 ## 五、HTML 合同
 

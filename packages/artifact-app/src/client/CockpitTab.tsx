@@ -10,6 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CockpitViewer } from './CockpitViewer.tsx'
+import { CockpitShareDialog, type ShareTarget } from './CockpitShareDialog.tsx'
 
 /** Minimal tab record Better Sidebar passes. */
 interface TabRecord {
@@ -43,6 +44,7 @@ interface AppRow {
   currentVersion: number
   publishedVersion: number
   updatedAt: string
+  canManage?: boolean
 }
 
 interface TemplateRow {
@@ -436,6 +438,7 @@ export function CockpitTab({ tab, scope, insertArtifactReference }: CockpitTabPr
       : { kind: 'app', viewerId: meta.cockpitId, name: meta.cockpitName ?? '驾驶舱' },
   )
   const [reloadToken, setReloadToken] = useState(0)
+  const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -632,6 +635,21 @@ export function CockpitTab({ tab, scope, insertArtifactReference }: CockpitTabPr
                 </svg>
               </button>
             ) : null}
+            {selected.kind === 'app' && apps.find((app) => app.id === selected.viewerId)?.canManage === true ? (
+              <button
+                type="button"
+                className="dsh-ac__icon"
+                title="分享"
+                aria-label="分享"
+                data-action="share"
+                onClick={() => setShareTarget({ id: selected.viewerId, name: selected.name })}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
+                  <path d="M8.6 13.5l6.8 4" /><path d="M15.4 6.5l-6.8 4" />
+                </svg>
+              </button>
+            ) : null}
           </div>
           <div data-artifact-fullscreen-host style={{ flex: 1, minHeight: 0 }}>
             <CockpitViewer artifactId={selected.viewerId} reloadToken={reloadToken} />
@@ -678,6 +696,7 @@ export function CockpitTab({ tab, scope, insertArtifactReference }: CockpitTabPr
           </div>
         ) : null}
         {notice !== '' ? <div className="dsh-ac__toast" role="status">{notice}</div> : null}
+        {shareTarget !== null ? <CockpitShareDialog cockpit={shareTarget} onClose={() => setShareTarget(null)} /> : null}
       </div>
     )
   }
@@ -752,6 +771,14 @@ export function CockpitTab({ tab, scope, insertArtifactReference }: CockpitTabPr
                         data-action="insert"
                         onClick={() => addToConversation({ kind: 'app', id: app.id, name: app.name, catalog: app.catalog })}
                       >添加到对话</button>
+                      {app.canManage === true ? (
+                        <button
+                          type="button"
+                          className="dsh-ac__btn"
+                          data-action="share"
+                          onClick={() => setShareTarget({ id: app.id, name: app.name })}
+                        >分享</button>
+                      ) : null}
                     </div>
                   </article>
                 ))}
@@ -861,6 +888,7 @@ export function CockpitTab({ tab, scope, insertArtifactReference }: CockpitTabPr
         ) : null}
       </div>
       {notice !== '' ? <div className="dsh-ac__toast" role="status">{notice}</div> : null}
+      {shareTarget !== null ? <CockpitShareDialog cockpit={shareTarget} onClose={() => setShareTarget(null)} /> : null}
     </div>
   )
 }
