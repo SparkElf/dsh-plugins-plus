@@ -28,13 +28,14 @@ import type { LoadedGraph } from './graphModel.ts'
 import { canManageGraph, type GraphViewer } from './graphPolicy.ts'
 import { asKnowledgeToolError, KnowledgeToolError } from './knowledgeTools.ts'
 import {
-  DEFAULT_MEMORY_CONTEXT_MAX_CHARS,
   graphScopeDescriptor,
   renderMemoryContextMarkdown,
   resolveMemoryContext,
+  SYSTEM_POLICY_MARKER,
   type MemoryContextResult,
 } from './memoryContext.ts'
 import { runGuardianPass, type GuardianResult } from './memoryGuardian.ts'
+import type { MemoryMetaSeam } from './memoryStore.ts'
 
 /** The Host operations the runtime memory tools compose. */
 export interface MemoryToolHost {
@@ -62,6 +63,15 @@ export interface MemoryToolHost {
   canManage(viewer: GraphViewer): Promise<boolean> | boolean
   /** Whether personal memory is enabled for this caller; a paused user gets no personal entries. */
   isMemoryEnabled?(viewer: GraphViewer): Promise<boolean> | boolean
+  /**
+   * 个人记忆 FTS/BM25 召回 seam（与 kb_search 同套）：给定记忆根与查询，返回按相关性
+   * 排序的 entry id。由 Host 注入 searchMemoryIndex；缺省时 query 模式退化为包含匹配。
+   */
+  searchPersonalMemory?(memoryRoot: string, query: string): Promise<string[]>
+  /** 个人记忆元信息权威 seam（按调用者构造）；注入后读取面以 SQLite 为权威 join 干净 md。 */
+  memoryMeta?(viewer: GraphViewer): MemoryMetaSeam | undefined
+  /** 治理计数权威索引库路径；注入后读 SQLite kb_rule_governance，JSON 仅兼容回退。 */
+  governanceIndexPath?: string
 }
 
 /** Result of one `memory_context` call. */
@@ -124,29 +134,41 @@ const run = async (operation: () => Promise<Record<string, any>>): Promise<Recor
   }
 }
 
-/** Build the read-only `memory_context` tool. */
-function createMemoryContextTool(host: MemoryToolHost): ToolDefinition {
+/** Build the read-only memory search tool (primary name `memory_search`). */
+function createMemoryContextTool(host: MemoryToolHost, name = 'memory_search'): ToolDefinition {
   return defineTool({
-    name: 'memory_context',
-    description: 'Read the caller\'s memory context. Returns the caller\'s own remembered preferences, pitfalls, '
+    name,
+    description: 'Search the caller\'s memory. Returns the caller\'s own remembered preferences, lessons, '
       + 'facts, methods and recent episodic memory from the memory store, approved department/global shared memory '
       + 'published for the caller\'s department (privacy normal/private only), live proxies for subscribed '
-      + 'department/global memory sources, the caller\'s own internalized branches (marked stale/revoked when they '
-      + 'diverged), and redline policy entries marked nonOverridable. Permission-denied graphs are omitted and other '
-      + 'users\' memory or other departments\' shared memory is never read. Ordering is deterministic and a character '
-      + 'budget drops shared/advisory and personal history before canonical or redline entries; redlines are never '
-      + 'dropped. When personal memory is paused, personal entries and internalized copies are omitted but '
-      + 'department/global policy, shared memory and redlines still apply. Read-only: this tool never writes bindings '
+      + 'department/global memory sources, and the caller\'s own internalized branches (marked stale/revoked when they '
+      + 'diverged). Universal/general-must rules (strength=must) are already resident in AGENTS.md and are NOT '
+      + 'returned by default; pass includeUniversal=true to include them (redline entries stay marked nonOverridable '
+      + 'for compatibility). Superseded/archived entries are filtered out (status=active only). '
+      + 'Permission-denied graphs are omitted and other '
+      + 'users\' memory or other departments\' shared memory is never read. With a query, recall is two-stage: '
+      + 'hit scene summaries (id/title/cues/member count, ranked by cue relevance) plus keyword-hit entry snippets '
+      + 'ranked by FTS/BM25 — scene member full text is never auto-expanded; read members in round 2 via '
+      + 'memory_scenes(action=get, sceneId=...) or kg. Ordering is deterministic (universal must entries first when '
+      + 'included, then scene summaries, then personal by relevance/type/recency); a scene boost never outranks a rule. '
+      + 'Results are paginated: a small default '
+      + 'limit with explicit total/has_more and next offset, so a large memory never overflows one call. '
+      + 'When personal memory is paused, personal entries and internalized copies are omitted '
+      + 'but department/global policy and shared memory still apply. Read-only: this tool never writes bindings '
       + 'or documents.',
     parameters: {
+      query: { type: 'string', description: 'Optional recall query. When set, personal memory is searched via FTS/BM25 (same engine as kb_search) and only matching entries are returned, ranked by relevance. Omit for the full paginated browse.' },
+      includeUniversal: { type: 'boolean', description: 'Include universal/general-must (strength=must) policy entries. Default false: they are resident in AGENTS.md and excluded from default recall.' },
       format: { type: 'string', description: 'markdown (default) or json.' },
+      limit: { type: 'number', description: 'Page size; default 20, max 200. Small default keeps one call bounded.' },
+      offset: { type: 'number', description: 'Page start; default 0. Use the returned nextOffset to continue.' },
       maxChars: {
         type: 'number',
-        description: `Prompt budget in characters; default ${DEFAULT_MEMORY_CONTEXT_MAX_CHARS}.`,
+        description: 'Deprecated size hint; no longer truncates (oversized output is handled by the Host).',
       },
     },
     output: textOutput,
-    execute: async (args: { format?: string; maxChars?: number }) => run(async () => {
+    execute: async (args: { query?: string; format?: string; maxChars?: number; limit?: number; offset?: number; includeUniversal?: boolean }) => run(async () => {
       const viewer = await host.resolveCaller()
       const enabled = host.isMemoryEnabled === undefined ? true : await host.isMemoryEnabled(viewer)
       const allGraphs = await host.loadGraphs(viewer)
@@ -171,6 +193,7 @@ function createMemoryContextTool(host: MemoryToolHost): ToolDefinition {
             ...sharedGraphs,
           ]
       const personalMemoryRoot = enabled ? host.personalMemoryRoot?.(viewer) : undefined
+      const memoryMeta = enabled ? host.memoryMeta?.(viewer) : undefined
       const context = await resolveMemoryContext({
         viewer,
         usersRoot: host.usersRoot,
@@ -179,15 +202,51 @@ function createMemoryContextTool(host: MemoryToolHost): ToolDefinition {
         ...(enabled ? {} : { paused: true }),
         ...(personalMemoryRoot === undefined ? {} : { personalMemoryRoot }),
         ...(args.maxChars === undefined ? {} : { maxChars: args.maxChars }),
+        ...(args.query === undefined ? {} : { query: args.query }),
+        ...(host.searchPersonalMemory === undefined ? {} : { searchPersonalMemory: host.searchPersonalMemory }),
+        ...(memoryMeta === undefined ? {} : { memoryMeta }),
+        ...(host.governanceIndexPath === undefined ? {} : { governanceIndexPath: host.governanceIndexPath }),
       })
+      // Universal (strength=must) rules are resident in AGENTS.md: default
+      // recall returns reference/scene memory only; includeUniversal=true
+      // pulls the must entries back (they keep their leading priority order).
+      const includeUniversal = args.includeUniversal === true
+      const visible = includeUniversal
+        ? context.entries
+        : context.entries.filter(entry => entry.strength !== 'must')
+      // Paginate the ordered result: small default page + explicit total/has_more
+      // so a large memory never overflows one call. With includeUniversal,
+      // redlines lead every page.
+      const total = visible.length
+      const limit = Math.min(Math.max(Number.isInteger(args.limit) ? args.limit as number : 20, 1), 200)
+      const offset = Math.max(Number.isInteger(args.offset) ? args.offset as number : 0, 0)
+      const page = visible.slice(offset, offset + limit)
+      const hasMore = offset + limit < total
+      const paged = {
+        ...context,
+        entries: page,
+        includeUniversal,
+        charCount: page.reduce((sum, entry) => sum + entry.chars, 0),
+        redlineCount: page.filter(entry => entry.nonOverridable).length,
+        personalCount: page.filter(entry => entry.mode === 'personal').length,
+        sharedCount: page.filter(entry => entry.mode === 'shared').length,
+        // The policy marker follows the VISIBLE set: a must/redline entry that
+        // default recall excludes (resident in AGENTS.md) does not print it.
+        systemPolicy: visible.some(entry => entry.nonOverridable) ? SYSTEM_POLICY_MARKER : '',
+        total,
+        offset,
+        limit,
+        hasMore,
+        ...(hasMore ? { nextOffset: offset + limit } : {}),
+      }
       const format: 'markdown' | 'json' = args.format === 'json' ? 'json' : 'markdown'
       const pausedNote = enabled
         ? ''
         : 'Personal memory is paused. Personal memories are not used; department/global policy and redlines still apply.\n\n'
       const rendered = format === 'json'
-        ? JSON.stringify({ ...context, ...(enabled ? {} : { paused: true }) }, null, 2)
-        : pausedNote + renderMemoryContextMarkdown(context)
-      return { ok: true as const, format, rendered, context, ...(enabled ? {} : { paused: true }) }
+        ? JSON.stringify({ ...paged, ...(enabled ? {} : { paused: true }) }, null, 2)
+        : pausedNote + renderMemoryContextMarkdown(paged)
+      return { ok: true as const, format, rendered, context: paged, ...(enabled ? {} : { paused: true }) }
     }),
   })
 }
@@ -259,4 +318,9 @@ function createMemoryGuardianRunTool(host: MemoryToolHost): ToolDefinition {
  */
 export function createMemoryTools(host: MemoryToolHost): ToolDefinition[] {
   return [createMemoryContextTool(host), createMemoryGuardianRunTool(host)]
+}
+
+/** Deprecated `memory_context` alias of `memory_search`, kept so existing prompts/skills keep working. */
+export function createMemoryContextAlias(host: MemoryToolHost): ToolDefinition {
+  return createMemoryContextTool(host, 'memory_context')
 }

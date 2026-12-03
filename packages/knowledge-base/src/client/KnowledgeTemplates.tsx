@@ -692,7 +692,7 @@ export function KnowledgeTemplates(props: KnowledgeTemplatesProps) {
                         预览
                       </Button>
                       <Button variant="primary" size="sm" disabled={busy} onClick={() => { useTemplate(template) }}>
-                        {usingId === template.id ? c('templateUsing') : '使用'}
+                        {usingId === template.id ? c('templateUsing') : c('templatePick')}
                       </Button>
                     </div>
                   </li>

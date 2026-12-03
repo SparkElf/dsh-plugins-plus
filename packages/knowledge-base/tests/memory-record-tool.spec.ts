@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createMemoryRecordTools, type MemoryRecordToolHost } from '../src/memoryRecordTool.ts'
 import { MemoryStore } from '../src/memoryStore.ts'
 import { MemoryGraphWriter } from '../src/memoryGraphWriter.ts'
+import { exportGraphJson } from '../src/graphStore.ts'
 
 const roots: string[] = []
 async function tempRoot(): Promise<string> {
@@ -32,7 +33,7 @@ function hostFor(root: string, guardian = true): MemoryRecordToolHost {
 function tool(name: string, host: MemoryRecordToolHost) {
   const found = createMemoryRecordTools(host).find(definition => definition.name === name)
   if (found === undefined) throw new Error('missing tool ' + name)
-  return found as unknown as { execute(args: Record<string, unknown>, exec: { agent?: { id?: string } }): Promise<Record<string, unknown>> }
+  return found as unknown as { execute(args: Record<string, unknown>, exec: { agent?: { id?: string; session?: { id?: string; seq?: number } } }): Promise<Record<string, unknown>> }
 }
 
 describe('memory_record tool', () => {
@@ -43,10 +44,30 @@ describe('memory_record tool', () => {
       type: 'preference', topic: '输出风格', value: '结论先行', app: 'report', privacy: 'private',
     }, { agent: { id: 'guardian-1' } })
     expect(result.ok).toBe(true)
-    const text = await readFile(join(root, 'personal', 'u1', '个人记忆图谱', '偏好.md'), 'utf8')
+    const text = await readFile(join(root, 'personal', 'u1', '个人记忆图谱', 'preference', `${result.id as string}.md`), 'utf8')
     expect(text).toContain('结论先行')
-    const manifest = JSON.parse(await readFile(join(root, 'personal', 'u1', '.graphs', 'personal-memory', 'graph.json'), 'utf8'))
-    expect(manifest.nodes.some((node: { path: string }) => node.path === '个人记忆图谱/偏好.md')).toBe(true)
+    const exported = await exportGraphJson(join(root, 'personal', 'u1', '.graphs', 'personal-memory'))
+    expect(exported).toBeDefined()
+    const manifest = JSON.parse(exported!)
+    // per-entry 布局：新写入注册的是 `preference/<id>.md` 节点（汇总文件已退役）。
+    expect(manifest.nodes.some((node: { path: string }) => node.path.startsWith('个人记忆图谱/preference/'))).toBe(true)
+  })
+
+  it('auto-injects sourceSession/sourceSeqs/origin/displayTitle from exec, ignoring AI restatement', async () => {
+    const root = await tempRoot()
+    const host = hostFor(root)
+    const result = await tool('memory_record', host).execute({
+      type: 'preference', topic: '输出风格', value: '结论先行',
+      // AI 不再复述溯源；即便误传也被系统注入覆盖。
+      sourceSession: 'ai-faked', sourceSeqs: [999], origin: 'explicit', displayTitle: 'AI 标题',
+    }, { agent: { id: 'guardian-1', session: { id: 'session-real', seq: 42 } } })
+    expect(result.ok).toBe(true)
+    const entry = await (await host.storeFor('u1')).getEntry(result.id as string)
+    expect(entry?.sourceSession).toBe('session-real')
+    expect(entry?.sourceSeqs).toEqual([41])
+    expect(entry?.origin).toBe('auto')
+    expect(entry?.displayTitle).not.toBe('AI 标题')
+    expect(typeof entry?.displayTitle).toBe('string')
   })
 
   it('refuses a normal session', async () => {
@@ -90,5 +111,92 @@ describe('memory_record tool', () => {
     const result = await tool('memory_promote_sop', host).execute({ slug: 'metric-check' }, { agent: { id: 'guardian-1' } })
     expect(result.skillPath).toBe(join(root, 'skills', 'metric-check', 'SKILL.md'))
     await expect(readFile(join(root, 'personal', 'u1', '个人记忆图谱', 'SOP', 'metric-check.md'), 'utf8')).rejects.toThrow()
+  })
+})
+
+describe('memory_record lesson type', () => {
+  it('requires bilingual aliases for a lesson write', async () => {
+     const root = await tempRoot()
+     await expect(tool('memory_record', hostFor(root)).execute({
+       type: 'lesson', errorSignature: 'E1', context: 'c', solution: 's',
+     }, { agent: { id: 'guardian-1' } })).rejects.toThrow(/aliases/)
+  })
+
+  it('writes a lesson with aliases and maps the legacy pitfall value to lesson', async () => {
+    const root = await tempRoot()
+    const host = hostFor(root)
+    const result = await tool('memory_record', host).execute({
+      type: 'pitfall', errorSignature: 'ECONNRESET', context: '大表查询', solution: '分页重试',
+      aliases: ['踩坑', 'pitfall', '教训', 'lesson'],
+    }, { agent: { id: 'guardian-1' } })
+    expect(result.ok).toBe(true)
+    const entry = await (await host.storeFor('u1')).getEntry(result.id as string)
+    expect(entry).toMatchObject({ type: 'lesson', aliases: ['踩坑', 'pitfall', '教训', 'lesson'] })
+    expect(entry!.path.startsWith('lesson/')).toBe(true)
+    const text = await readFile(join(root, 'personal', 'u1', '个人记忆图谱', ...entry!.path.split('/')), 'utf8')
+    // Compat mode (no SQLite seam) keeps frontmatter; the aliases ride it.
+    expect(text).toMatch(/aliases:.*pitfall/u)
+    expect(text).toContain('踩坑')
+  })
+})
+
+describe('memory_scenes tool', () => {
+  it('syncs the derived scene layer for the guardian and lists/refines scenes', async () => {
+    const root = await tempRoot()
+    const host = hostFor(root)
+    const store = await host.storeFor('u1')
+    await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K1', statement: '甲', sourceSession: 'session-1' })
+    await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K2', statement: '乙', sourceSession: 'session-1' })
+    const synced = await tool('memory_scenes', host).execute({ action: 'sync' }, { agent: { id: 'guardian-1' } })
+    expect(synced).toMatchObject({ ok: true, sceneCount: 1 })
+    const scenes = synced.scenes as Array<{ id: string }>
+    const listed = await tool('memory_scenes', host).execute({ action: 'list' }, { agent: { id: 'guardian-1' } })
+    expect((listed.scenes as unknown[]).length).toBe(1)
+    const updated = await tool('memory_scenes', host).execute({
+      action: 'update', sceneId: scenes[0]!.id, cues: '指标口径 / metric definition；别名: 口径, caliber',
+    }, { agent: { id: 'guardian-1' } })
+    expect(updated).toMatchObject({ ok: true, updated: true })
+  })
+
+  it('refuses a normal session', async () => {
+    const root = await tempRoot()
+    await expect(tool('memory_scenes', hostFor(root)).execute({ action: 'sync' }, { agent: { id: 'ordinary' } }))
+      .rejects.toThrow(/guardian/i)
+  })
+})
+
+describe('memory_agents_md tool', () => {
+  function agentsHost(root: string): MemoryRecordToolHost {
+    return { ...hostFor(root), agentsMdPathFor: async () => join(root, 'AGENTS.md') }
+  }
+
+  it('reads and curates the fenced auto section with evidence', async () => {
+    const root = await tempRoot()
+    const host = agentsHost(root)
+    const read = await tool('memory_agents_md', host).execute({ action: 'read' }, { agent: { id: 'guardian-1' } })
+    expect(read).toMatchObject({ ok: true, exists: false })
+    const written = await tool('memory_agents_md', host).execute({
+      action: 'write', rules: [{ text: '改动后必须跑门禁', sourceRef: 'mem-1' }],
+    }, { agent: { id: 'guardian-1' } })
+    expect(written).toMatchObject({ ok: true, changed: true, lineCount: 1 })
+    const text = await readFile(join(root, 'AGENTS.md'), 'utf8')
+    expect(text).toContain('<!-- dsh:auto:start -->')
+    expect(text).toContain('改动后必须跑门禁')
+    // The evidence gate rejects an unattributed rule.
+    await expect(tool('memory_agents_md', host).execute({
+      action: 'write', rules: [{ text: '无证据' }],
+    }, { agent: { id: 'guardian-1' } })).rejects.toThrow(/sourceRef/)
+    // An explicit user directive bypasses the gate.
+    const bypass = await tool('memory_agents_md', host).execute({
+      action: 'write', rules: [{ text: '用户全局硬指令' }], explicitUserDirective: true,
+    }, { agent: { id: 'guardian-1' } })
+    expect(bypass).toMatchObject({ ok: true, changed: true })
+  })
+
+  it('refuses writes when the deployment wires no AGENTS.md path', async () => {
+    const root = await tempRoot()
+    await expect(tool('memory_agents_md', hostFor(root)).execute({
+      action: 'write', rules: [{ text: 'x', sourceRef: 'mem-1' }],
+    }, { agent: { id: 'guardian-1' } })).rejects.toThrow(/personal deployments/)
   })
 })

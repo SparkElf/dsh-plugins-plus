@@ -30,6 +30,7 @@ function edge(overrides: Partial<LoadedGraphEdge> & Pick<LoadedGraphEdge, 'id' |
     from: overrides.from,
     to: overrides.to,
     type: overrides.type ?? 'depends_on',
+    title: overrides.title ?? overrides.id,
     authority: overrides.authority ?? 'advisory',
     internalizable: overrides.internalizable ?? true,
     origin: overrides.origin ?? 'human',

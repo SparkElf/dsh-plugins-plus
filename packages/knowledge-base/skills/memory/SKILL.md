@@ -5,7 +5,7 @@ description: 个人记忆系统的统一入口。记忆守护会话、记忆抽�
 
 # Memory
 
-个人记忆只有一套写入链路：普通会话留下消息和工具轨迹，**记忆守护会话**是唯一写入者；抽取与 SOP 评估子代理只产出带证据的判断，不直接写记忆。三条角色准则放在 `references/`，按当前角色只读一份，不要一次全读。
+ 个人记忆只有一套写入链路：普通会话留下消息和工具轨迹，**记忆守护会话**是唯一写入者；抽取与 SOP 评估子代理只产出带证据的判断，不直接写记忆。三条角色准则放在 `references/`，按当前角色只读一份，不要一次全读。Git 远程备份是可选能力，见 [references/remote-backup.md](references/remote-backup.md)，仅在用户开启 `gitRemoteEnabled` 后才执行。
 
 ## 什么时候用
 
@@ -26,24 +26,43 @@ description: 个人记忆系统的统一入口。记忆守护会话、记忆抽�
 
 ## 通用硬规则
 
-- **只留会改变下次行为的内容**：偏好、踩坑、情景、事实、SOP 五类；闲聊、一次性查询、公共制度不进入个人记忆。
+- **只留会改变下次行为的内容**：教训（lesson，原踩坑 pitfall）、偏好（preference）、情景（episodic）、事实（fact）、SOP 五类；闲聊、一次性查询、公共制度不进入个人记忆。
 - **每条都要有证据**：能定位到原消息或工具结果；没有证据的候选不提。
 - **不保存秘密**：密钥、Token、密码只记“哪份凭据、什么用途、用于哪个系统”，实际值归凭据管理器。
 - **隐私分级**：`normal` / `private` / `sensitive` / `secret`；拿不准按 `private` 处理。`private` 与 `sensitive` 不进部门提炼、不进共享摘要、不导出。
-- **部门 canonical 与红线优先**：个人记忆与部门制度冲突时标记冲突，不要悄悄覆盖。
+- **通用必须优先**：部门/全局的通用必须条目（strength=must，authority 为 canonical 或 redline）压过个人记忆；冲突时标记冲突，不要悄悄覆盖。redline 仍标 nonOverridable。通用必须已常驻 AGENTS.md，`memory_search` 默认不返回它们（`includeUniversal=true` 才拉取）。
 - **串行处理**：守护会话按消息到达顺序一轮一轮处理；上一轮没收尾，不开始下一轮。一个用户只有一个守护会话。
-- **不做机械计数**：SOP 评估靠轨迹与原文证据做整体判断，不数使用次数、不设评分阈值。
+- **评判价值不做机械计数**：SOP 评估与记忆取舍靠轨迹与原文证据做整体判断，不数使用次数、不设评分阈值。规则治理的 miss/violation 计数是另一回事：那是交付与违规的观测信号，按 [references/guardian.md](references/guardian.md) 的「规则治理采样」记录。
 - **删除是真遗忘**：用户要求删除、偏好过期或长期低价值时，真正删除并写清原因；删除不是隐藏。
+
+## 类型 × 强度（正交）
+
+语义类型回答“内容是什么”，强度/通道回答“必须吗、放哪”。**没有 rule 这个记忆类别**：
+
+- **语义类型**：lesson（来自错误/纠正，带证据；原 pitfall）/ preference（来自习惯表达）/ fact / episodic / sop。
+- **强度/通道**：通用必须（场景无关）→ 守护 curate 进 **AGENTS.md** 常驻（`memory_agents_md`）；场景/参考 → 图谱按需拉取（advisory，`memory_search`）。存储里的 authority（redline/canonical/advisory）只是内部 backing：redline/canonical 映射为“通用必须候选”（strength=must，channel=agents-md），其余 advisory（strength=reference，channel=retrieval）。
+- **enforced/promoted 不再注入 system prompt**：治理计数超阈产生的 enforced/promoted 是 AGENTS.md 内化的候选证据，由守护判断通用性后写入。
+- **新旧冲突**：条目有 status（active/superseded/archived）+ supersededBy。supersede 时旧条保留文件但置 superseded 指向新条；召回（memory_search / 记忆页 / readTypeEntries）默认只读 active。
+
+## 召回（两阶段 + 增量）
+
+- **增量搜索**：搜前先看本会话已做的 memory_search；相似关键词搜过且结果仍在上下文 → 复用，不重搜；只有当前任务需要没搜过的新关键词才新搜。
+- **两阶段**：`memory_search(query=...)` 走 FTS/BM25，第一轮只返回命中 scene 的摘要（id/title/cues/成员数，按 cue 相关性提分排序）+ 关键词命中片段的 snippet，**不自动展开 scene 成员全文**；第二轮选定 scene 后 `memory_scenes(action=get, sceneId=...)` 拉成员片段精读（或按 path/entryId 精读原文/图谱）。scene 提分不覆盖强制规则。不裁剪：结果分页（limit/offset/total/has_more），按 nextOffset 续页。
+- **场景检索**：记忆按场景组织在图谱（scene=topic 节点，正文=cues 线索，has_member edges 指向跨类型成员）。一个任务要召回多片段时，先找 scene（memory_search 的 scene 摘要 / kg_get / memory_scenes list），再 `memory_scenes(action=get)` 沿 members 精读；跨场景走总图 links。
+- **FTS 别名**：scene 的 cues 与 lesson 写入必须带中英别名/同义触发词（如 踩坑/教训/lesson/pitfall），拉高纯 BM25 召回下限。
 
 ## 标准一轮（守护会话）
 
-1. 确定今天真正活跃的会话范围（上次 dream 之后有新增消息或工具事件）；
+1. 确定今天真正活跃的会话范围（上次 dream 之后有新增消息或工具事件），扫描时顺带收集规则治理观测（用户负反馈 / rule 未送达）；
 2. 并行派抽取子代理和 SOP 评估子代理，各自按对应参考工作；
 3. 合并五类记忆，去重、纠偏、遗忘，更新日文档与当前有效快照；
 4. 评估并晋升 SOP：有效且可复用才沉淀为技能，技能写成功后再删除 SOP；
-5. 写审计，并用个人 scope 的 Git 提交作为 dream 前后恢复点。
-
-细节（读什么、怎么合并、怎么写标题、隐私边界、Git 恢复点命令）见 [references/guardian.md](references/guardian.md)。
+5. 扫描收尾调用 `memory_rule_governance` 整批提交治理观测并应用提权/强制决策（纯计数，决策是 AGENTS.md 内化候选证据）；拿不准的归因退回 unattributed，告诉主人确认后以显式 ruleId 重提；
+6. 通用必须内化：按 [references/guardian.md](references/guardian.md)「AGENTS.md 内化」把严格通用或计数超阈+较通用的条目 curate 进 AGENTS.md 守护区（`memory_agents_md`）；
+7. 场景图谱：`memory_scenes(sync)` 聚类生成/更新场景派生视图，再按模板补中英别名 cues；跨场景关联用 kg_add 总图 links；
+8. 写审计（含治理决策摘要），并用个人 scope 的 Git 提交作为 dream 前后恢复点；用户开启了 Git 远程备份时，再按 [references/remote-backup.md](references/remote-backup.md) 推送到 origin（默认关闭，不自动推送）。
+ 
+ 细节（读什么、怎么合并、怎么写标题、隐私边界、Git 恢复点命令）见 [references/guardian.md](references/guardian.md)；远程备份的开关读法与推送约束见 [references/remote-backup.md](references/remote-backup.md)。
 
 ## 相关技能
 

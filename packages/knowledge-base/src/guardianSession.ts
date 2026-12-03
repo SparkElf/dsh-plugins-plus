@@ -299,6 +299,28 @@ export class GuardianSessionStore {
     }
     return false
   }
+
+  /**
+   * Every user's durable guardian session id, for the system-patrol seam.
+   * A missing users root yields no guardians; an unreadable state file is skipped.
+   * @returns the guardian session ids in directory order.
+   */
+  async listSessionIds(): Promise<string[]> {
+    let entries: Array<{ isDirectory(): boolean; name: string }>
+    try {
+      entries = await readdir(this.usersRoot, { withFileTypes: true })
+    } catch (error) {
+      if (isErrno(error, 'ENOENT')) return []
+      throw error
+    }
+    const ids: string[] = []
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+      const state = await this.read(entry.name).catch(() => undefined)
+      if (state !== undefined) ids.push(state.sessionId)
+    }
+    return ids
+  }
 }
 
 /**

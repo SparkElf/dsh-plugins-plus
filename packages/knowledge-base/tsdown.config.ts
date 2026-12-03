@@ -148,17 +148,6 @@ function cssModules(): BuildPlugin {
       const fileId = virtualId.slice(CSS_VIRTUAL_PREFIX.length, -CSS_VIRTUAL_SUFFIX.length)
       this.addWatchFile(fileId)
       let source = await readFile(fileId)
-      // Borrowed better-sidebar CSS carries global `[data-sidebar-right-guide]`
-      // overrides sized for the narrow right-panel guide. The full-page start
-      // guide of newer better-sidebar builds marks itself with
-      // `data-dsh-guide-grid` and reuses the same attribute; exclude it so the
-      // borrowed panel geometry cannot crush the mounted sidebar's start page.
-      if (fileId.includes('better-sidebar')) {
-        source = Buffer.from(source.toString('utf8').replaceAll(
-          '[data-sidebar-right-guide]',
-          '[data-sidebar-right-guide]:not([data-dsh-guide-grid])',
-        ))
-      }
       const { code, exports: cssExports } = transform({
         filename: fileId,
         code: source,

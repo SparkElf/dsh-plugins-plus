@@ -1,9 +1,9 @@
 /**
- * Keeps the personal-memory graph manifest in sync with the memory files.
+ * Keeps the personal-memory graph in sync with the memory files.
  *
  * The memory store owns the documents; this writer owns only
- * `<scopeRoot>/.graphs/personal-memory/graph.json`. It never rewrites a memory
- * document and never duplicates a node:
+ * `<scopeRoot>/.graphs/personal-memory/graph.rl` (the Relate store). It never
+ * rewrites a memory document and never duplicates a node:
  *
  * ```text
  * 个人记忆图谱/记忆日志/2026-11-12.md  ->  node memory-个人记忆图谱-记忆日志-2026-11-12
@@ -13,38 +13,67 @@
  *
  * Node ids are derived from the scope-relative path and kept stable across
  * writes, so edges added later (daily document -> derived aggregate / SOP) do not
- * dangle. Every manifest write is atomic and validated with `loadGraph` +
- * `validateGraph`; if validation fails the previous manifest is restored.
+ * dangle. Every write runs in one store transaction: the topology is replaced,
+ * read back and validated with `resolveLoadedGraph` + `validateGraph` before the
+ * commit; a validation error rolls the whole transaction back, so the previous
+ * state is restored by the engine rather than by a compensating file write.
  *
  * The graph is lazy: the first access creates an empty, valid
- * `personal-memory/graph.json` so "no memories yet" still has a graph home.
+ * `personal-memory/graph.rl` so "no memories yet" still has a graph home. A
+ * pre-migration `graph.json` is migrated (idempotently, with a backup) before
+ * the first write.
  *
  * @module @sparkelf/dsh-knowledge-base/memory-graph-writer
  */
 
 import { readFile, readdir, rm, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { writeFileAtomic } from './memoryBindings.ts'
 import {
   GraphLoadError,
   loadGraph,
+  resolveLoadedGraph,
   validateGraph,
   type GraphManifest,
+  type GraphManifestEdge,
   type GraphManifestNode,
 } from './graphModel.ts'
+import {
+  GRAPH_STORE_FILE,
+  createManifest,
+  graphStoreExists,
+  migrateGraphJson,
+  transact,
+} from './graphStore.ts'
 import {
   MEMORY_FACT_FILE,
   MEMORY_LOG_DIR,
   MEMORY_PITFALL_FILE,
   MEMORY_PREFERENCE_FILE,
   MEMORY_SOP_DIR,
+  MEMORY_ENTRY_DIRS,
 } from './memoryStore.ts'
+import { parseSimpleYaml, stringifySimpleYaml, writeFileAtomic } from './memoryBindings.ts'
 import { isSafeMemorySlug } from './memoryTypes.ts'
 
 /** Default memory tree folder inside a personal scope. */
 export const PERSONAL_MEMORY_FOLDER = '个人记忆图谱'
-/** Default graph id, matching the design's `personal-memory/graph.json`. */
+/** Default graph id, matching the design's `personal-memory/graph.rl`. */
 export const PERSONAL_MEMORY_GRAPH_ID = 'personal-memory'
+/** Derived scene views live under the memory root; they are graph documents, not memory entries. */
+export const MEMORY_SCENES_DIR = 'scenes'
+/** Edge type from a scene topic node to each member document node. */
+export const SCENE_MEMBER_EDGE_TYPE = 'has_member'
+
+/** One derived scene: a kg topic node whose body is the scene cues. */
+export interface MemorySceneSpec {
+  /** Stable scene id (derived from the sorted member paths). */
+  id: string
+  title: string
+  /** Scene cues; the write template requires bilingual zh+en alias trigger words. */
+  cues: string
+  /** Member document paths relative to the memory root. */
+  memberPaths: string[]
+}
 
 /** Writer construction options. */
 export interface MemoryGraphWriterOptions {
@@ -61,7 +90,7 @@ export interface MemoryGraphWriterOptions {
 
 /** Result of one manifest reconciliation. */
 export interface PersonalMemoryGraphResult {
-  /** Absolute path of `graph.json`. */
+  /** Absolute path of the `graph.rl` store. */
   graphPath: string
   /** Node count after the operation. */
   nodeCount: number
@@ -103,11 +132,13 @@ function nodeIdFor(scopePath: string): string {
 const isEmptyDocument = (name: string): boolean =>
   name.startsWith('.') || !name.toLowerCase().endsWith('.md')
 
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
 /** Keep only manifest nodes under one memory root. */
 const isUnder = (path: string, folder: string): boolean => path === folder || path.startsWith(`${folder}/`)
 
 /**
- * Owns one personal-memory `graph.json`.
+ * Owns one personal-memory Relate store.
  *
  * A single writer is assumed (the guardian session); `registerPath` is the
  * incremental hook after a store write, `removePath` after a SOP delete, and
@@ -143,9 +174,14 @@ export class MemoryGraphWriter {
     this.clock = options.now ?? ((): Date => new Date())
   }
 
-  /** Absolute manifest path owned by this writer. */
+  /** Absolute `.graphs/<graphId>` directory owned by this writer. */
+  private get graphDir(): string {
+    return join(this.scopeRoot, '.graphs', this.graphId)
+  }
+
+  /** Absolute store path owned by this writer. */
   get graphPath(): string {
-    return join(this.scopeRoot, '.graphs', this.graphId, 'graph.json')
+    return join(this.graphDir, GRAPH_STORE_FILE)
   }
 
   /** Absolute root of the memory documents. */
@@ -157,10 +193,13 @@ export class MemoryGraphWriter {
   async ensureGraph(): Promise<PersonalMemoryGraphResult> {
     const existing = await this.tryLoadManifest()
     if (existing !== undefined) {
+      // A JSON-only graph is unmigrated: bootstrap is a write surface, so the
+      // migration happens here once (idempotent, keeps a backup).
+      if (!await graphStoreExists(this.graphDir)) await migrateGraphJson(this.graphDir)
       return { graphPath: this.graphPath, nodeCount: existing.nodes.length, changed: false }
     }
     const manifest = this.emptyManifest()
-    await this.writeManifest(manifest)
+    await createManifest(this.graphDir, { manifest, raw: manifest as unknown as Record<string, unknown> })
     return { graphPath: this.graphPath, nodeCount: 0, changed: true }
   }
 
@@ -214,18 +253,194 @@ export class MemoryGraphWriter {
     return this.reconcile(manifest, new Set(await this.scanMemoryPaths()), existing === undefined)
   }
 
+  /**
+   * Rebuild the derived scene layer: scene topic documents under `scenes/` plus
+   * `has_member` edges to the member document nodes.
+   *
+   * Scenes are a DERIVED view, not a second authority: an existing scene document
+   * keeps its bytes (the guardian/user may have refined title/cues), a stale
+   * AI-derived scene is removed, and a manually authored scene (`origin` other
+   * than `ai`) survives even when clustering no longer produces it. Membership
+   * edges are always recomputed from the given specs.
+   */
+  async syncScenes(scenes: MemorySceneSpec[]): Promise<PersonalMemoryGraphResult> {
+    const wanted = new Map<string, MemorySceneSpec>(scenes.map(scene => [`${MEMORY_SCENES_DIR}/${scene.id}.md`, scene] as const))
+    const scenesDir = join(this.memoryPath, MEMORY_SCENES_DIR)
+    let existingNames: string[] = []
+    try {
+      existingNames = (await readdir(scenesDir, { withFileTypes: true }))
+        .filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
+        .map(entry => entry.name)
+    } catch (error) {
+      if (!isErrnoCode(error, 'ENOENT') && !isErrnoCode(error, 'ENOTDIR')) throw error
+    }
+    for (const [rel, scene] of wanted) {
+      const absolute = join(this.memoryPath, ...rel.split('/'))
+      if (await this.isFile(absolute)) continue
+      const scopePath = `${this.memoryRoot}/${rel}`
+      const fields = {
+        id: nodeIdFor(scopePath),
+        type: 'topic',
+        title: scene.title,
+        authority: 'advisory',
+        internalizable: true,
+        origin: 'ai',
+        reviewStatus: 'draft',
+        tags: ['scene'],
+        sourceRefs: scene.memberPaths.map(member => `${this.memoryRoot}/${member}`),
+      }
+      const body = scene.cues.trim()
+      await writeFileAtomic(absolute, `---\n${stringifySimpleYaml(fields)}---\n\n${body}\n`)
+    }
+    for (const name of existingNames) {
+      const rel = `${MEMORY_SCENES_DIR}/${name}`
+      if (wanted.has(rel)) continue
+      const absolute = join(this.memoryPath, ...rel.split('/'))
+      const text = await readFileSafe(absolute)
+      // A manually authored/edited scene is not derived output; keep it.
+      if (text !== undefined && !/^origin:\s*ai\s*$/mu.test(text)) continue
+      await rm(absolute, { force: true })
+    }
+    const existing = await this.tryLoadManifest()
+    const manifest = existing ?? this.emptyManifest()
+    return this.reconcile(manifest, new Set(await this.scanMemoryPaths()), existing === undefined, pathToId => {
+      const edges: GraphManifestEdge[] = []
+      for (const scene of scenes) {
+        const from = pathToId.get(`${this.memoryRoot}/${MEMORY_SCENES_DIR}/${scene.id}.md`)
+        if (from === undefined) continue
+        for (const member of [...new Set(scene.memberPaths)].sort()) {
+          const to = pathToId.get(`${this.memoryRoot}/${member}`)
+          if (to === undefined) continue
+          edges.push({ id: `${scene.id}--${to}`, from, to, type: SCENE_MEMBER_EDGE_TYPE })
+        }
+      }
+      return edges
+    })
+  }
+
   private memoryPathsOf(manifest: GraphManifest): string[] {
     return manifest.nodes
       .map(node => node.path)
       .filter(path => isUnder(path, this.memoryRoot))
   }
 
+  /**
+   * Refine one scene document (title/cues). A manual refinement marks the scene
+   * `origin: mixed` so the next derived sync keeps it even when clustering
+   * changes. The manifest topology is untouched; membership stays derived.
+   */
+  async updateScene(sceneId: string, patch: { title?: string; cues?: string }): Promise<{ path: string; updated: boolean }> {
+    if (!isSafeMemorySlug(sceneId)) {
+      throw new MemoryGraphWriterError('unsafe-path', `scene id is not a safe file name: ${JSON.stringify(sceneId)}`)
+    }
+    const rel = `${MEMORY_SCENES_DIR}/${sceneId}.md`
+    const absolute = join(this.memoryPath, ...rel.split('/'))
+    const text = await readFileSafe(absolute)
+    if (text === undefined) {
+      throw new MemoryGraphWriterError('missing-memory-document', `scene ${sceneId} does not exist`)
+    }
+    const lines = text.split('\n')
+    let front: Record<string, unknown> = {}
+    let body = text
+    if ((lines[0] ?? '').trim() === '---') {
+      const closing = lines.findIndex((line, index) => index > 0 && line.trim() === '---')
+      if (closing > 0) {
+        front = parseSimpleYaml(lines.slice(1, closing).join('\n'))
+        body = lines.slice(closing + 1).join('\n').trim()
+      }
+    }
+    const title = patch.title?.trim() ?? (typeof front.title === 'string' ? front.title : sceneId)
+    const cues = patch.cues?.trim() ?? body
+    // parseSimpleYaml reads scalars as strings; the graph loader needs a real
+    // boolean for internalizable, so coerce it back before re-serializing.
+    const fields = {
+      ...front,
+      title,
+      origin: 'mixed',
+      internalizable: front.internalizable === true || front.internalizable === 'true',
+    }
+    await writeFileAtomic(absolute, `---\n${stringifySimpleYaml(fields)}---\n\n${cues}\n`)
+    return { path: rel, updated: true }
+  }
+
+  /** Current scene documents with their member edges (derived view listing). */
+  async listScenes(): Promise<Array<{ id: string; title: string; cues: string; origin: string; members: string[] }>> {
+    const manifest = await this.tryLoadManifest()
+    const scenes: Array<{ id: string; title: string; cues: string; origin: string; members: string[] }> = []
+    const directory = join(this.memoryPath, MEMORY_SCENES_DIR)
+    let names: string[] = []
+    try {
+      names = (await readdir(directory, { withFileTypes: true }))
+        .filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
+        .map(entry => entry.name).sort()
+    } catch (error) {
+      if (!isErrnoCode(error, 'ENOENT') && !isErrnoCode(error, 'ENOTDIR')) throw error
+    }
+    const nodeIdByPath = new Map((manifest?.nodes ?? []).map(node => [node.path, node.id] as const))
+    for (const name of names) {
+      const rel = `${MEMORY_SCENES_DIR}/${name}`
+      const text = await readFileSafe(join(this.memoryPath, ...rel.split('/')))
+      if (text === undefined) continue
+      const lines = text.split('\n')
+      let front: Record<string, unknown> = {}
+      let body = text.trim()
+      if ((lines[0] ?? '').trim() === '---') {
+        const closing = lines.findIndex((line, index) => index > 0 && line.trim() === '---')
+        if (closing > 0) {
+          front = parseSimpleYaml(lines.slice(1, closing).join('\n'))
+          body = lines.slice(closing + 1).join('\n').trim()
+        }
+      }
+      const sceneNodeId = nodeIdByPath.get(`${this.memoryRoot}/${rel}`)
+      const members = (manifest?.edges ?? [])
+        .filter(edge => edge.type === SCENE_MEMBER_EDGE_TYPE && edge.from === sceneNodeId)
+        .map(edge => {
+          const node = manifest?.nodes.find(candidate => candidate.id === edge.to)
+          return node === undefined ? edge.to : node.path.slice(this.memoryRoot.length + 1)
+        })
+        .sort()
+      scenes.push({
+        id: name.slice(0, -3),
+        title: typeof front.title === 'string' ? front.title : name.slice(0, -3),
+        cues: body,
+        origin: typeof front.origin === 'string' ? front.origin : 'ai',
+        members,
+      })
+    }
+    return scenes
+  }
+
   private async scanMemoryPaths(): Promise<string[]> {
     const paths: string[] = []
-    for (const file of [MEMORY_PREFERENCE_FILE, MEMORY_PITFALL_FILE, MEMORY_FACT_FILE]) {
+    // per-entry 文件是权威节点；某类型已有 per-entry 时，聚合视图不再重复入图。
+    const perEntryTypes = new Set<string>()
+    const dirs: Array<[string, string]> = Object.entries(MEMORY_ENTRY_DIRS)
+    // 迁移前的旧 pitfall/ 目录同样入图（lesson 双读兼容）。
+    dirs.push(['lesson', 'pitfall'])
+    for (const [type, dir] of dirs) {
+      const directory = join(this.memoryPath, dir)
+      let entries
+      try {
+        entries = await readdir(directory, { withFileTypes: true })
+      } catch (error) {
+        if (isErrnoCode(error, 'ENOENT') || isErrnoCode(error, 'ENOTDIR')) continue
+        throw error
+      }
+      for (const entry of entries) {
+        if (!entry.isFile() || isEmptyDocument(entry.name)) continue
+        paths.push(`${this.memoryRoot}/${dir}/${entry.name}`)
+        perEntryTypes.add(type)
+      }
+    }
+    for (const [file, type] of [
+      [MEMORY_PREFERENCE_FILE, 'preference'],
+      [MEMORY_PITFALL_FILE, 'lesson'],
+      [MEMORY_FACT_FILE, 'fact'],
+    ] as const) {
+      if (perEntryTypes.has(type)) continue
       if (await this.isFile(join(this.memoryPath, file))) paths.push(`${this.memoryRoot}/${file}`)
     }
-    for (const folder of [MEMORY_LOG_DIR, MEMORY_SOP_DIR]) {
+    for (const folder of [MEMORY_LOG_DIR, MEMORY_SOP_DIR, MEMORY_SCENES_DIR]) {
       const directory = join(this.memoryPath, ...folder.split('/'))
       let entries
       try {
@@ -247,6 +462,7 @@ export class MemoryGraphWriter {
     manifest: GraphManifest,
     desiredMemoryPaths: Set<string>,
     forceCreate = false,
+    sceneEdges?: (pathToId: Map<string, string>) => GraphManifestEdge[],
   ): Promise<PersonalMemoryGraphResult> {
     const externalNodes = manifest.nodes.filter(node => !isUnder(node.path, this.memoryRoot))
     const existingMemoryNodes = new Map(
@@ -278,7 +494,13 @@ export class MemoryGraphWriter {
       left.path < right.path ? -1 : left.path > right.path ? 1 : 0
     ))
     const nodeIds = new Set(nodes.map(node => node.id))
-    const edges = manifest.edges.filter(edge => nodeIds.has(edge.from) && nodeIds.has(edge.to))
+    const resolvable = manifest.edges.filter(edge => nodeIds.has(edge.from) && nodeIds.has(edge.to))
+    const edges = sceneEdges === undefined
+      ? resolvable
+      : [
+          ...resolvable.filter(edge => edge.type !== SCENE_MEMBER_EDGE_TYPE),
+          ...sceneEdges(new Map(nodes.map(node => [node.path, node.id] as const))),
+        ]
     const changed = forceCreate
       || JSON.stringify(nodes) !== JSON.stringify(manifest.nodes)
       || JSON.stringify(edges) !== JSON.stringify(manifest.edges)
@@ -315,7 +537,7 @@ export class MemoryGraphWriter {
       topics: [
         { id: 'memory-log', title: '记忆日志' },
         { id: 'preferences', title: '偏好' },
-        { id: 'pitfalls', title: '踩坑' },
+        { id: 'lessons', title: '踩坑' },
         { id: 'facts', title: '事实' },
         { id: 'sops', title: 'SOP' },
       ],
@@ -335,29 +557,43 @@ export class MemoryGraphWriter {
   }
 
   private async writeManifest(manifest: GraphManifest): Promise<void> {
-    const previous = await readFile(this.graphPath, 'utf8').catch((error: unknown) => {
-      if (isErrnoCode(error, 'ENOENT')) return undefined
-      throw error
-    })
-    await writeFileAtomic(this.graphPath, `${JSON.stringify(manifest, null, 2)}\n`)
+    await this.ensureStore()
     try {
-      const loaded = await loadGraph(this.scopeRoot, this.graphId)
-      const errors = validateGraph(loaded)
-      if (errors.length > 0) {
-        throw new MemoryGraphWriterError(
-          'invalid-graph',
-          `generated personal-memory manifest failed validation: ${errors[0]?.message ?? 'unknown'}`,
-        )
-      }
+      // 事务内写入→读回→校验：校验失败即整体回滚，引擎恢复前态，
+      // 绝不留一个产品其余部分拒绝加载的 manifest。
+      await transact(this.graphDir, async session => {
+        await session.writeManifest({ manifest, raw: manifest as unknown as Record<string, unknown> })
+        const reread = await session.readManifest()
+        if (reread === undefined) {
+          throw new MemoryGraphWriterError('invalid-graph', 'the store did not read back the written manifest')
+        }
+        const loaded = await resolveLoadedGraph(this.scopeRoot, this.graphId, reread.manifest, [])
+        const errors = validateGraph(loaded)
+        if (errors.length > 0) {
+          throw new MemoryGraphWriterError(
+            'invalid-graph',
+            `generated personal-memory manifest failed validation: ${errors[0]?.message ?? 'unknown'}`,
+          )
+        }
+      })
     } catch (error) {
-      // Never leave a manifest the rest of the product refuses to load.
-      if (previous === undefined) await rm(this.graphPath, { force: true }).catch(() => undefined)
-      else await writeFileAtomic(this.graphPath, previous).catch(() => undefined)
       if (error instanceof MemoryGraphWriterError) throw error
       throw new MemoryGraphWriterError(
         'invalid-graph',
-        `generated personal-memory manifest could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
+        `generated personal-memory manifest could not be written: ${messageOf(error)}`,
       )
+    }
+  }
+
+  /**
+   * 写前置：JSON-only 的旧图先做幂等迁移（保留备份）；两者皆无时由 transact 创建新 store。
+   * 迁移被阻塞（源 manifest 非法）时抛 invalid-graph，不写任何字节。
+   */
+  private async ensureStore(): Promise<void> {
+    if (await graphStoreExists(this.graphDir)) return
+    const result = await migrateGraphJson(this.graphDir)
+    if (result.outcome === 'blocked') {
+      throw new MemoryGraphWriterError('invalid-graph', `the pre-migration graph.json could not be migrated: ${result.issue ?? 'unknown'}`)
     }
   }
 
@@ -368,6 +604,15 @@ export class MemoryGraphWriter {
       if (isErrnoCode(error, 'ENOENT') || isErrnoCode(error, 'ENOTDIR')) return false
       throw error
     }
+  }
+}
+
+/** Read a file tolerating absence; used to inspect a scene document's origin. */
+async function readFileSafe(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, 'utf8')
+  } catch {
+    return undefined
   }
 }
 

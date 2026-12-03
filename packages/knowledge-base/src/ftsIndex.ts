@@ -14,6 +14,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -35,6 +36,10 @@ import {
   type OutlineSummaryKind,
 } from './outlineGuard.ts'
 import { cosineSimilarity, ensureVectorSchema, unpackVector, vectorCandidates } from './vectorIndex.ts'
+import { MEMORY_ENTRY_MARKER, normalizeMemoryType, parseMemoryEntries, type AnyMemoryEntry } from './memoryTypes.ts'
+import { memoryEntrySearchText, memoryEntryTitle } from './memoryDisplay.ts'
+import { PERSONAL_MEMORY_FOLDER } from './memoryGraphWriter.ts'
+import { MEMORY_FACT_FILE, MEMORY_PITFALL_FILE, MEMORY_PREFERENCE_FILE, MEMORY_SOURCES_MARKER } from './memoryStore.ts'
 
 /** Prefix used for the sidecar directory when no explicit index dir is configured. */
 export const DEFAULT_INDEX_DIR = '/nas/kb/index'
@@ -954,7 +959,7 @@ function isBusyError(error: unknown): boolean {
 }
 
 /** Retry one SQLite operation on BUSY with short exponential backoff. */
-async function withBusyRetry<T>(operation: () => T | Promise<T>, attempts = 3): Promise<T> {
+export async function withBusyRetry<T>(operation: () => T | Promise<T>, attempts = 3): Promise<T> {
   let last: unknown
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try { return await operation() } catch (error) {
@@ -967,13 +972,19 @@ async function withBusyRetry<T>(operation: () => T | Promise<T>, attempts = 3): 
 }
 
 /** Serialize index writers/readers inside this process; WAL still serves cross-process readers. */
-function withIndexLock<T>(operation: () => Promise<T> | T): Promise<T> {
+export function withIndexLock<T>(operation: () => Promise<T> | T): Promise<T> {
   const run = indexTail.then(operation, operation)
   indexTail = run.then(() => undefined, () => undefined)
   return run
 }
 
-function ensureSchema(db: DatabaseSync): void {
+/** 打开索引库并确保父目录存在：元信息/治理权威写入可能先于任何 syncIndex 发生。 */
+export function openIndexDb(indexPath: string): DatabaseSync {
+  mkdirSync(dirname(indexPath), { recursive: true })
+  return new DatabaseSync(indexPath)
+}
+
+export function ensureSchema(db: DatabaseSync): void {
   db.exec(`
     PRAGMA busy_timeout = 8000;
     PRAGMA journal_mode = WAL;
@@ -1048,10 +1059,61 @@ function ensureSchema(db: DatabaseSync): void {
       page_height REAL
     );
     CREATE INDEX IF NOT EXISTS kb_boxes_chunk ON kb_chunk_boxes(chunk_id);
-    CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks_fts USING fts5(content, tokenize = 'trigram');
+    -- external-content FTS：索引只存 token，正文回读 kb_chunks.content，消除
+    -- 「文件 + kb_chunks.content + FTS 内部副本」的第三份正文拷贝。content_rowid
+    -- 对齐 kb_chunks.id，写入/删除顺序由调用方保证（先删 FTS 再删 chunk 行）。
+    CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks_fts USING fts5(content, content='kb_chunks', content_rowid='id', tokenize = 'trigram');
     CREATE TABLE IF NOT EXISTS kb_index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS kb_chunks_doc ON kb_chunks(doc_id);
     CREATE INDEX IF NOT EXISTS kb_docs_scope ON kb_docs(scope, owner_id, department_code);
+    -- 记忆 entry 的元信息承接表：md 降噪后这里是元信息+结构化内容的权威承接
+    -- （entry_json 承载完整 entry，供零 frontmatter 的干净 md 无损回读）。正文的
+    -- 人类可读事实源仍是 md 文件；本表与写入同时落库，syncIndex 再补 doc/chunk 派生列。
+    -- doc_id/chunk_id 可空：写入时先落元信息，索引后才回填，保证 write 即 populated。
+    -- 治理计数（miss/violation）的权威已迁到 kb_rule_governance；rule-governance.json
+    -- 仅作兼容读/回退。
+    CREATE TABLE IF NOT EXISTS kb_memory_meta (
+      entry_id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL,
+      doc_id INTEGER,
+      chunk_id INTEGER,
+      type TEXT NOT NULL,
+      privacy TEXT NOT NULL,
+      origin TEXT,
+      source_session TEXT,
+      source_seqs_json TEXT,
+      source_time TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT,
+      display_title TEXT,
+      merge_key TEXT,
+      tags_json TEXT,
+      path TEXT NOT NULL,
+      entry_json TEXT,
+      status TEXT NOT NULL DEFAULT 'active',
+      superseded_by TEXT
+    );
+    CREATE INDEX IF NOT EXISTS kb_memory_meta_owner ON kb_memory_meta(owner_id, type);
+    CREATE INDEX IF NOT EXISTS kb_memory_meta_chunk ON kb_memory_meta(chunk_id);
+    -- 规则治理计数权威表（P1 决策逻辑读这里）：每用户每 rule 一行，事件以 JSON
+    -- 承载，阈值/衰减/纯计数决策与 rule-governance.json 时代一致，仅换了存储权威。
+    -- pending_review_json 列保留兼容旧读面；纯计数设计不再写入待审队列（恒 '[]'）。
+    CREATE TABLE IF NOT EXISTS kb_rule_governance (
+      owner_id TEXT NOT NULL,
+      graph_id TEXT NOT NULL,
+      rule_id TEXT NOT NULL,
+      miss_count REAL NOT NULL DEFAULT 0,
+      violation_count REAL NOT NULL DEFAULT 0,
+      miss_events_json TEXT NOT NULL DEFAULT '[]',
+      violation_events_json TEXT NOT NULL DEFAULT '[]',
+      pending_review_json TEXT NOT NULL DEFAULT '[]',
+      enforced INTEGER NOT NULL DEFAULT 0,
+      promoted INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      last_decision_at TEXT,
+      PRIMARY KEY (owner_id, graph_id, rule_id)
+    );
+    CREATE INDEX IF NOT EXISTS kb_rule_governance_owner ON kb_rule_governance(owner_id);
     CREATE TABLE IF NOT EXISTS kb_sections (
       id TEXT PRIMARY KEY,
       doc_id INTEGER NOT NULL,
@@ -1079,12 +1141,97 @@ function ensureSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS kb_summary_chunks_doc ON kb_summary_chunks(doc_id);
     CREATE VIRTUAL TABLE IF NOT EXISTS kb_summary_fts USING fts5(content, tokenize = 'trigram');
   `)
+  ensureExternalContentFts(db)
+  ensureMemoryMetaColumns(db)
   ensureVectorSchema(db)
+}
+
+/**
+ * 把旧版 kb_memory_meta（doc_id/chunk_id NOT NULL、无 entry_json）升级成元信息权威表。
+ *
+ * 旧表是派生索引，但升级必须保留已有行（写入时先落的 entry_json 不能被重建抹掉），
+ * 所以用「建新表→拷贝旧行→换名」而不是 DROP 重建。新表 doc_id/chunk_id 可空、
+ * 增加 entry_json；旧行 entry_json 补 NULL，syncIndex 会按 md/entry 回填。
+ */
+function ensureMemoryMetaColumns(db: DatabaseSync): void {
+  const columns = new Set((db.prepare('PRAGMA table_info(kb_memory_meta)').all() as Array<{ name: string }>).map(row => row.name))
+  if (!columns.has('entry_json')) {
+    db.exec('BEGIN')
+    try {
+      db.exec(`
+      CREATE TABLE kb_memory_meta_new (
+        entry_id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        doc_id INTEGER,
+        chunk_id INTEGER,
+        type TEXT NOT NULL,
+        privacy TEXT NOT NULL,
+        origin TEXT,
+        source_session TEXT,
+        source_seqs_json TEXT,
+        source_time TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT,
+        display_title TEXT,
+        merge_key TEXT,
+        tags_json TEXT,
+        path TEXT NOT NULL,
+        entry_json TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        superseded_by TEXT
+      );
+      INSERT INTO kb_memory_meta_new(entry_id, owner_id, doc_id, chunk_id, type, privacy, origin, source_session,
+        source_seqs_json, source_time, created_at, updated_at, display_title, merge_key, tags_json, path, entry_json,
+        status, superseded_by)
+        SELECT entry_id, owner_id, doc_id, chunk_id, type, privacy, origin, source_session,
+        source_seqs_json, source_time, created_at, updated_at, display_title, merge_key, tags_json, path, NULL,
+        'active', NULL
+        FROM kb_memory_meta;
+      DROP TABLE kb_memory_meta;
+      ALTER TABLE kb_memory_meta_new RENAME TO kb_memory_meta;
+      CREATE INDEX IF NOT EXISTS kb_memory_meta_owner ON kb_memory_meta(owner_id, type);
+      CREATE INDEX IF NOT EXISTS kb_memory_meta_chunk ON kb_memory_meta(chunk_id);
+    `)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
+  // 保行升级：status/superseded_by 两列（旧行默认 active，superseded_by 空）。
+  const current = new Set((db.prepare('PRAGMA table_info(kb_memory_meta)').all() as Array<{ name: string }>).map(row => row.name))
+  if (!current.has('status')) db.exec("ALTER TABLE kb_memory_meta ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+  if (!current.has('superseded_by')) db.exec('ALTER TABLE kb_memory_meta ADD COLUMN superseded_by TEXT')
+}
+
+/**
+ * 把旧版「自存正文副本」的 kb_chunks_fts 迁移成 external-content 索引。
+ *
+ * 旧表 `fts5(content, tokenize='trigram')` 内部存了一份正文；新表
+ * `content='kb_chunks'` 只存 token、查询时回读 kb_chunks.content。迁移用 FTS5
+ * 的 'rebuild' 命令从 kb_chunks 重建索引，正文不丢、citation 不变。该操作可回滚：
+ * 索引是权威树的派生 sidecar，旧代码的「先删 FTS 再删 chunk」写入顺序同样满足
+ * external-content 约束，必要时整库重建即可恢复。
+ */
+function ensureExternalContentFts(db: DatabaseSync): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='kb_chunks_fts'").get() as { sql?: string } | undefined
+  const sql = row?.sql ?? ''
+  if (/content\s*=\s*'?kb_chunks'?/iu.test(sql)) return
+  db.exec('BEGIN')
+  try {
+    db.exec('DROP TABLE IF EXISTS kb_chunks_fts')
+    db.exec("CREATE VIRTUAL TABLE kb_chunks_fts USING fts5(content, content='kb_chunks', content_rowid='id', tokenize='trigram')")
+    db.exec("INSERT INTO kb_chunks_fts(kb_chunks_fts) VALUES('rebuild')")
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 
 export const CHUNKER_VERSION = 'structure-v3-keyed'
 
-function ensureChunkColumns(db: DatabaseSync): void {
+export function ensureChunkColumns(db: DatabaseSync): void {
   const columns = new Set((db.prepare('PRAGMA table_info(kb_chunks)').all() as Array<{ name: string }>).map(row => row.name))
   for (const [name, type] of [
     ['page', 'INTEGER'], ['bbox', 'TEXT'], ['block_index', 'INTEGER'], ['occurrence', 'INTEGER'],
@@ -1105,6 +1252,177 @@ function ensureChunkColumns(db: DatabaseSync): void {
     // those rows readable without pretending they were model-written; an explicit
     // `kb_outline_save` later replaces the document with `llm`.
     db.prepare("UPDATE kb_docs SET summary_kind = 'extractive' WHERE summary_kind IS NULL AND summary IS NOT NULL AND TRIM(summary) <> ''").run()
+  }
+}
+
+/** 记忆 entry 原子切块的布局版本；变更时强制重索引记忆文档（不影响知识文档/摘要）。 */
+export const MEMORY_LAYOUT_VERSION = 'entry-atomic-v2-lesson'
+
+/** 三类去重聚合文件 → 记忆类型；per-entry 目录用类型名。 */
+const MEMORY_AGGREGATE_TYPE: Record<string, 'preference' | 'lesson' | 'fact'> = {
+  [MEMORY_PREFERENCE_FILE]: 'preference',
+  [MEMORY_PITFALL_FILE]: 'lesson',
+  [MEMORY_FACT_FILE]: 'fact',
+}
+
+/** 一个路径是否落在个人记忆树（`…/个人记忆图谱/…`）内。 */
+export function isMemoryDocPath(relPath: string): boolean {
+  const prefix = PERSONAL_MEMORY_FOLDER + '/'
+  const at = relPath.startsWith(prefix) ? 0 : relPath.indexOf('/' + prefix)
+  if (at < 0) return false
+  const inner = relPath.slice(at + prefix.length + (at === 0 ? 0 : 1))
+  // scenes/ 是图谱派生视图（scene cues 走知识切块进 FTS），不是记忆 entry 文档。
+  return !inner.startsWith('scenes/')
+}
+
+/** 记忆文档的 merge key（与 memoryStore 的去重键一致），供元信息表承接。 */
+function memoryMergeKey(entry: AnyMemoryEntry): string | null {
+  switch (entry.type) {
+    case 'preference':
+      return `${entry.app ?? ''}\u0000${entry.topic.trim()}`
+    case 'lesson':
+      return entry.errorSignature.trim().toLowerCase()
+    case 'fact':
+      return [entry.app ?? '', entry.scope ?? '', entry.factKind, entry.key.trim()].join('\u0000')
+    default:
+      return null
+  }
+}
+
+/** 解析记忆文档里的 entry，并带上每条 entry 起始行（marker 所在行）。 */
+function memoryEntriesWithLines(text: string): Array<{ entry: AnyMemoryEntry; line: number }> {
+  // per-entry 文件附带的 ## Sources 段是人类可读投影，不进检索正文，解析前剥离。
+  const at = text.indexOf(MEMORY_SOURCES_MARKER)
+  const clean = at < 0 ? text : text.slice(0, at)
+  const { entries } = parseMemoryEntries(clean)
+  const markerLines: number[] = []
+  clean.split('\n').forEach((value, index) => {
+    if (value.trim() === MEMORY_ENTRY_MARKER) markerLines.push(index + 1)
+  })
+  return entries.map((entry, index) => ({ entry, line: markerLines[index] ?? 1 }))
+}
+
+/**
+ * 把一个记忆文档索引成「每条 entry 一个原子 chunk」+ kb_memory_meta 元信息行。
+ *
+ * 与知识文档不同：记忆 entry 天然原子，不走 chunkText 切块，也不建 outline/摘要。
+ * chunk_key 用 entry.id（跨重索引稳定），正文用 memoryEntrySearchText 派生投影。
+ * 文件是正文事实源；本函数只写派生索引。返回 indexed/unchanged 供统计。
+ *
+ * `skipIds` 用于聚合文件：凡已有 per-entry 文件的 entry 跳过，避免双份 chunk。
+ * 过滤后为空且已有旧文档时，删除该文档（聚合已完全降级为视图）。带 skipIds 的
+ * 聚合总是重索引，确保迁移后旧 chunk 被清掉。
+ */
+function indexMemoryDocument(db: DatabaseSync, options: {
+  relPath: string
+  mtimeMs: number
+  text: string
+  hash: string
+  existing: { id: number; mtime: number; hash: string; chunker_version?: string | null } | undefined
+  skipIds?: ReadonlySet<string>
+}): 'indexed' | 'unchanged' {
+  const { relPath, mtimeMs, text, hash, existing, skipIds } = options
+  const filtering = skipIds !== undefined && skipIds.size > 0
+  const unchanged = !filtering && existing !== undefined && existing.mtime === mtimeMs && existing.hash === hash
+    && existing.chunker_version === MEMORY_LAYOUT_VERSION
+  if (unchanged) return 'unchanged'
+  const scope = scopeForPath(relPath)
+  const title = relPath.slice(relPath.lastIndexOf('/') + 1)
+  let entries = memoryEntriesWithLines(text).filter(item => skipIds === undefined || !skipIds.has(item.entry.id))
+  // 干净 md（零 frontmatter）解析不出 entry：从元信息权威表按 entry_json 回读。
+  // per-entry 文件名即 entry id；聚合则按 path 找尚未搬走的旧权威行。
+  if (entries.length === 0) {
+    const base = relPath.slice(relPath.lastIndexOf('/') + 1)
+    const entryId = base.toLowerCase().endsWith('.md') ? base.slice(0, -3) : base
+    const byId = db.prepare('SELECT entry_json FROM kb_memory_meta WHERE entry_id = ? AND entry_json IS NOT NULL').get(entryId) as { entry_json?: string | null } | undefined
+    if (byId?.entry_json !== undefined && byId.entry_json !== null && byId.entry_json !== '') {
+      try {
+        entries = [{ entry: normalizeEntryType(JSON.parse(byId.entry_json) as AnyMemoryEntry), line: 1 }]
+      } catch {
+        entries = []
+      }
+    } else {
+      const byPath = db.prepare('SELECT entry_json FROM kb_memory_meta WHERE path = ? AND entry_json IS NOT NULL').all(relPath) as Array<{ entry_json: string }>
+      entries = byPath.flatMap(row => {
+        try {
+          return [{ entry: normalizeEntryType(JSON.parse(row.entry_json) as AnyMemoryEntry), line: 1 }]
+        } catch {
+          return []
+        }
+      })
+    }
+  }
+  const insertDoc = db.prepare('INSERT INTO kb_docs(path, source_path, markdown_path, mtime, hash, sha256, mime, pages, title, scope, owner_id, department_code, chunker_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  // 记忆文档不承载知识 outline/摘要；从旧知识布局转换过来时清空这些派生字段。
+  const updateDoc = db.prepare('UPDATE kb_docs SET mtime = ?, hash = ?, sha256 = ?, title = ?, scope = ?, owner_id = ?, department_code = ?, chunker_version = ?, summary = NULL, toc_json = NULL, summary_version = NULL, summary_kind = NULL WHERE id = ?')
+  const deleteFts = db.prepare('DELETE FROM kb_chunks_fts WHERE rowid = ?')
+  const deleteChunk = db.prepare('DELETE FROM kb_chunks WHERE id = ?')
+  const deleteDoc = db.prepare('DELETE FROM kb_docs WHERE id = ?')
+  const insertChunk = db.prepare('INSERT INTO kb_chunks(doc_id, path, line, ord, chunk_key, heading, content) VALUES (?, ?, ?, ?, ?, ?, ?)')
+  const insertFts = db.prepare('INSERT INTO kb_chunks_fts(rowid, content) VALUES (?, ?)')
+  const deleteMeta = db.prepare('DELETE FROM kb_memory_meta WHERE doc_id = ?')
+  const insertMeta = db.prepare(`
+    INSERT INTO kb_memory_meta(entry_id, owner_id, doc_id, chunk_id, type, privacy, origin, source_session,
+                               source_seqs_json, source_time, created_at, updated_at, display_title, merge_key, tags_json, path, entry_json,
+                               status, superseded_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(entry_id) DO UPDATE SET
+      owner_id = excluded.owner_id, doc_id = excluded.doc_id, chunk_id = excluded.chunk_id, type = excluded.type,
+      privacy = excluded.privacy, origin = excluded.origin, source_session = excluded.source_session,
+      source_seqs_json = excluded.source_seqs_json, source_time = excluded.source_time, created_at = excluded.created_at,
+      updated_at = excluded.updated_at, display_title = excluded.display_title, merge_key = excluded.merge_key,
+      tags_json = excluded.tags_json, path = excluded.path, entry_json = excluded.entry_json,
+      status = excluded.status, superseded_by = excluded.superseded_by
+  `)
+  db.exec('BEGIN')
+  try {
+    // 过滤后没有 entry：聚合已完全降级为视图，删除旧文档行（含可能按旧知识布局建过的 outline）。
+    if (entries.length === 0) {
+      if (existing !== undefined) {
+        deleteMeta.run(existing.id)
+        for (const chunk of db.prepare('SELECT id FROM kb_chunks WHERE doc_id = ?').all(existing.id) as Array<{ id: number }>) {
+          deleteFts.run(chunk.id)
+          deleteChunk.run(chunk.id)
+        }
+        deleteOutlineRows(db, existing.id)
+        deleteDoc.run(existing.id)
+      }
+      db.exec('COMMIT')
+      return 'indexed'
+    }
+    let docId: number
+    if (existing === undefined) {
+      const result = insertDoc.run(relPath, relPath, relPath, mtimeMs, hash, hash, 'text/markdown', 1, title, scope.scope, scope.ownerId, scope.departmentCode, MEMORY_LAYOUT_VERSION)
+      docId = Number(result.lastInsertRowid)
+    } else {
+      docId = existing.id
+      updateDoc.run(mtimeMs, hash, hash, title, scope.scope, scope.ownerId, scope.departmentCode, MEMORY_LAYOUT_VERSION, docId)
+      deleteMeta.run(docId)
+      deleteOutlineRows(db, docId)
+      for (const chunk of db.prepare('SELECT id FROM kb_chunks WHERE doc_id = ?').all(docId) as Array<{ id: number }>) {
+        deleteFts.run(chunk.id)
+        deleteChunk.run(chunk.id)
+      }
+    }
+    for (const [ord, { entry, line }] of entries.entries()) {
+      const content = memoryEntrySearchText(entry)
+      const heading = memoryEntryTitle(entry)
+      const result = insertChunk.run(docId, relPath, line, ord, entry.id, heading, content)
+      const chunkId = Number(result.lastInsertRowid)
+      insertFts.run(chunkId, content)
+      insertMeta.run(
+        entry.id, scope.ownerId ?? '', docId, chunkId, entry.type, entry.privacy, entry.origin ?? null,
+        entry.sourceSession ?? null, entry.sourceSeqs === undefined ? null : JSON.stringify(entry.sourceSeqs),
+        entry.sourceTime ?? null, entry.createdAt, entry.updatedAt ?? null, heading, memoryMergeKey(entry),
+        entry.tags === undefined ? null : JSON.stringify(entry.tags), relPath, JSON.stringify(entry),
+        entry.status ?? 'active', entry.supersededBy ?? null,
+      )
+    }
+    db.exec('COMMIT')
+    return 'indexed'
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
   }
 }
 
@@ -1167,6 +1485,19 @@ async function syncIndexUnlocked(options: {
     ensureChunkColumns(db)
     const files = await walkTextFiles(actualRoot)
     const seen = new Set(files.map(file => file.relPath))
+    // per-entry 文件（`…/个人记忆图谱/<type>/<id>.md`）是 entry 的权威索引来源。
+    // 聚合文件里凡已有 per-entry 文件的 entry 不再重复索引；尚未迁移的旧 entry 仍
+    // 从聚合索引，保证部分迁移期间不丢召回。这里按文件名（=entry id）扫出 per-entry id。
+    const perEntryIds = new Set<string>()
+    for (const file of files) {
+      if (!isMemoryDocPath(file.relPath)) continue
+      const at = file.relPath.indexOf(PERSONAL_MEMORY_FOLDER + '/')
+      const segs = file.relPath.slice(at + PERSONAL_MEMORY_FOLDER.length + 1).split('/')
+      if (segs.length === 2 && (segs[0] === 'preference' || segs[0] === 'lesson' || segs[0] === 'pitfall' || segs[0] === 'fact') && segs[1]!.endsWith('.md')) {
+        perEntryIds.add(segs[1]!.slice(0, -3))
+      }
+    }
+    const deleteMetaByDoc = db.prepare('DELETE FROM kb_memory_meta WHERE doc_id = ?')
     let indexed = 0
     let unchanged = 0
     let removed = 0
@@ -1219,6 +1550,22 @@ async function syncIndexUnlocked(options: {
         chunker_version?: string | null; summary_version?: string | null;
         summary_kind?: string | null;
       } | undefined
+      // 记忆文档：每条 entry 一个原子 chunk + kb_memory_meta 元信息，不走知识切块/outline。
+      if (isMemoryDocPath(file.relPath)) {
+        const base = file.relPath.slice(file.relPath.lastIndexOf('/') + 1)
+        const isAggregate = MEMORY_AGGREGATE_TYPE[base] !== undefined
+        const outcome = indexMemoryDocument(db, {
+          relPath: file.relPath, mtimeMs: file.mtimeMs, text, hash,
+          existing: existing === undefined ? undefined : { id: existing.id, mtime: existing.mtime, hash: existing.hash, chunker_version: existing.chunker_version },
+          ...(isAggregate ? { skipIds: perEntryIds } : {}),
+        })
+        if (outcome === 'indexed') {
+          indexed += 1
+          // 聚合不建 outline；清理它可能按旧知识布局遗留的 INDEX.md。
+          if (isAggregate && existing !== undefined) outlineRemovals.push(existing.id)
+        } else unchanged += 1
+        continue
+      }
       const chunkStateUnchanged = existing !== undefined && existing.mtime === file.mtimeMs && existing.hash === hash
         && existing.source_path === sourcePath && existing.markdown_path === file.relPath && existing.chunker_version === CHUNKER_VERSION
       if (chunkStateUnchanged) {
@@ -1394,6 +1741,7 @@ async function syncIndexUnlocked(options: {
           deleteFts.run(chunk.id)
           deleteChunk.run(chunk.id)
         }
+        deleteMetaByDoc.run(doc.id)
         deleteOutlineRows(db, doc.id)
         deleteDoc.run(doc.id)
         removed += 1
@@ -1908,6 +2256,220 @@ async function searchRelatedSections(
     if (related.length >= 4) break
   }
   return related
+}
+
+/** 一条记忆 FTS 命中（entry 级，供 memory_search 的 query 召回）。 */
+export interface MemoryFtsHit {
+  entryId: string
+  docId: number
+  chunkId: number
+  ownerId: string
+  type: string
+  privacy: string
+  path: string
+  score: number
+  snippet: string
+}
+
+/**
+ * 记忆召回：与 kb_search 同一套 FTS5/BM25 + trigram 松弛机制，但只在调用者自己的
+ * 记忆 entry chunk 上检索（kb_memory_meta.owner_id 过滤），且只返回 normal/private
+ * 隐私级（sensitive/secret 不进模型上下文，与 resolveMemoryContext 一致）。
+ *
+ * 命中按 entry 去重、BM25 升序（score 取负后越大越相关）。两阶段：这里给 snippet，
+ * 精读由调用方按 entryId 回到文件/上下文。
+ */
+export async function searchMemoryIndex(options: {
+  indexPath: string
+  query: string
+  ownerId: string
+  topK: number
+}): Promise<{ hits: MemoryFtsHit[]; relaxed: boolean; queries: string[] }> {
+  return withIndexLock(() => withBusyRetry(() => searchMemoryIndexUnlocked(options)))
+}
+
+async function searchMemoryIndexUnlocked(options: {
+  indexPath: string
+  query: string
+  ownerId: string
+  topK: number
+}): Promise<{ hits: MemoryFtsHit[]; relaxed: boolean; queries: string[] }> {
+  const query = options.query.trim()
+  if (query === '') return { hits: [], relaxed: false, queries: [] }
+  const topK = Math.max(1, Math.min(200, Math.trunc(options.topK)))
+  const candidateWindow = topK * 4
+  const db = new DatabaseSync(options.indexPath)
+  try {
+    ensureSchema(db)
+    ensureChunkColumns(db)
+    type Row = { entry_id: string; doc_id: number; chunk_id: number; owner_id: string; type: string; privacy: string; path: string; content: string; score: number; snippet: string }
+    const sql = `
+      SELECT m.entry_id AS entry_id, m.doc_id AS doc_id, m.chunk_id AS chunk_id, m.owner_id AS owner_id,
+             m.type AS type, m.privacy AS privacy, m.path AS path, c.content AS content,
+             bm25(kb_chunks_fts) AS score, snippet(kb_chunks_fts, 0, '[', ']', '…', 18) AS snippet
+      FROM kb_chunks_fts
+      JOIN kb_chunks c ON c.id = kb_chunks_fts.rowid
+      JOIN kb_memory_meta m ON m.chunk_id = c.id
+      WHERE kb_chunks_fts MATCH ? AND m.owner_id = ? AND m.privacy IN ('normal', 'private')
+        AND m.status = 'active'
+      ORDER BY score ASC
+      LIMIT ?
+    `
+    const likeFallback = (term: string): Row[] => db.prepare(`
+      SELECT m.entry_id AS entry_id, m.doc_id AS doc_id, m.chunk_id AS chunk_id, m.owner_id AS owner_id,
+             m.type AS type, m.privacy AS privacy, m.path AS path, c.content AS content,
+             0 AS score, substr(c.content, 1, 240) AS snippet
+      FROM kb_chunks c JOIN kb_memory_meta m ON m.chunk_id = c.id
+      WHERE c.content LIKE ? AND m.owner_id = ? AND m.privacy IN ('normal', 'private')
+        AND m.status = 'active'
+      LIMIT ?
+    `).all('%' + term + '%', options.ownerId, candidateWindow) as Row[]
+    const runTerm = (term: string): Row[] => {
+      if ([...term].length < 3) return likeFallback(term)
+      try {
+        return db.prepare(sql).all('"' + term.replace(/"/gu, '""') + '"', options.ownerId, candidateWindow) as Row[]
+      } catch {
+        return likeFallback(term)
+      }
+    }
+    const rows = runTerm(query)
+    const tokens = query.split(/\s+/u).map(token => token.trim()).filter(token => token !== '')
+    const cjkWindows = tokens.length === 1 && rows.length === 0 ? trigramWindows(query) : []
+    const relaxed = (tokens.length > 1 && rows.length < 2) || cjkWindows.length > 0
+    const queries = relaxed ? (cjkWindows.length > 0 ? cjkWindows : tokens.slice(0, 8)) : [query]
+    const merged = new Map<string, Row>()
+    const addRows = (candidates: Row[]): void => {
+      for (const row of candidates) {
+        const existing = merged.get(row.entry_id)
+        if (existing === undefined || row.score < existing.score) merged.set(row.entry_id, row)
+      }
+    }
+    if (relaxed) {
+      for (const term of queries) addRows(runTerm(term))
+    } else {
+      addRows(rows)
+    }
+    const ordered = [...merged.values()].sort((left, right) => left.score - right.score).slice(0, topK)
+    const hits: MemoryFtsHit[] = ordered.map(row => ({
+      entryId: row.entry_id,
+      docId: row.doc_id,
+      chunkId: row.chunk_id,
+      ownerId: row.owner_id,
+      type: row.type,
+      privacy: row.privacy,
+      path: row.path,
+      score: Number((-row.score).toFixed(6)),
+      snippet: row.snippet,
+    }))
+    return { hits, relaxed, queries }
+  } finally {
+    db.close()
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 记忆元信息权威（md 降噪后 SQLite 承接元信息+结构化内容）
+// ---------------------------------------------------------------------------
+
+/**
+ * 写入/更新一条 entry 的元信息权威行（write 即 populated）。
+ *
+ * entry_json 承载完整 entry，供零 frontmatter 的干净 md 无损回读；doc_id/chunk_id
+ * 先留空，由 syncIndex 索引后回填（ON CONFLICT 不覆盖已回填的派生列）。与索引写入
+ * 共用进程内锁 + busy 重试，避免和 syncIndex 抢库。
+ */
+export async function putMemoryEntryMeta(options: {
+  indexPath: string
+  entry: AnyMemoryEntry
+  ownerId: string
+  relPath: string
+}): Promise<void> {
+  return withIndexLock(() => withBusyRetry(() => {
+    const db = openIndexDb(options.indexPath)
+    try {
+      ensureSchema(db)
+      ensureChunkColumns(db)
+      // 权威行永远存当前类型值（旧 pitfall 归一成 lesson）。
+      const entry = normalizeEntryType(options.entry)
+      db.prepare(`
+        INSERT INTO kb_memory_meta(entry_id, owner_id, doc_id, chunk_id, type, privacy, origin, source_session,
+                                   source_seqs_json, source_time, created_at, updated_at, display_title, merge_key,
+                                   tags_json, path, entry_json, status, superseded_by)
+        VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(entry_id) DO UPDATE SET
+          owner_id = excluded.owner_id, type = excluded.type, privacy = excluded.privacy, origin = excluded.origin,
+          source_session = excluded.source_session, source_seqs_json = excluded.source_seqs_json,
+          source_time = excluded.source_time, created_at = excluded.created_at, updated_at = excluded.updated_at,
+          display_title = excluded.display_title, merge_key = excluded.merge_key, tags_json = excluded.tags_json,
+          path = excluded.path, entry_json = excluded.entry_json,
+          status = excluded.status, superseded_by = excluded.superseded_by
+      `).run(
+        entry.id, options.ownerId, entry.type, entry.privacy, entry.origin ?? null,
+        entry.sourceSession ?? null, entry.sourceSeqs === undefined ? null : JSON.stringify(entry.sourceSeqs),
+        entry.sourceTime ?? null, entry.createdAt, entry.updatedAt ?? null, memoryEntryTitle(entry),
+        memoryMergeKey(entry), entry.tags === undefined ? null : JSON.stringify(entry.tags),
+        options.relPath, JSON.stringify(entry), entry.status ?? 'active', entry.supersededBy ?? null,
+      )
+    } finally {
+      db.close()
+    }
+  }))
+}
+
+/** 读一条 entry 的权威结构化记录；无 entry_json（未迁移旧行）返回 undefined，调用方回退 frontmatter。 */
+export async function getMemoryEntryMeta(indexPath: string, entryId: string): Promise<AnyMemoryEntry | undefined> {
+  return withIndexLock(() => withBusyRetry(() => {
+    const db = openIndexDb(indexPath)
+    try {
+      ensureSchema(db)
+      const row = db.prepare('SELECT entry_json FROM kb_memory_meta WHERE entry_id = ?').get(entryId) as { entry_json?: string | null } | undefined
+      if (row?.entry_json === undefined || row.entry_json === null || row.entry_json === '') return undefined
+      return normalizeEntryType(JSON.parse(row.entry_json) as AnyMemoryEntry)
+    } finally {
+      db.close()
+    }
+  }))
+}
+
+/** 某 owner 的全部权威 entry（仅 entry_json 已落库的行），按 id 键控，供读取面 join。 */
+export async function listMemoryEntryMeta(indexPath: string, ownerId: string): Promise<Map<string, AnyMemoryEntry>> {
+  return withIndexLock(() => withBusyRetry(() => {
+    const db = openIndexDb(indexPath)
+    try {
+      ensureSchema(db)
+      const rows = db.prepare('SELECT entry_id, entry_json FROM kb_memory_meta WHERE owner_id = ? AND entry_json IS NOT NULL').all(ownerId) as Array<{ entry_id: string; entry_json: string }>
+      const byId = new Map<string, AnyMemoryEntry>()
+      for (const row of rows) {
+        try {
+          byId.set(row.entry_id, normalizeEntryType(JSON.parse(row.entry_json) as AnyMemoryEntry))
+        } catch {
+          // 损坏的 entry_json 不作为权威；读取面回退 frontmatter。
+        }
+      }
+      return byId
+    } finally {
+      db.close()
+    }
+  }))
+}
+
+/** 删除一条 entry 的元信息权威行（遗忘/被替代时）。 */
+export async function removeMemoryEntryMeta(indexPath: string, entryId: string): Promise<void> {
+  return withIndexLock(() => withBusyRetry(() => {
+    const db = openIndexDb(indexPath)
+    try {
+      ensureSchema(db)
+      db.prepare('DELETE FROM kb_memory_meta WHERE entry_id = ?').run(entryId)
+    } finally {
+      db.close()
+    }
+  }))
+}
+
+/** 旧权威行的 type=pitfall 读成 lesson（改名兼容）；其余字段不动。 */
+function normalizeEntryType(entry: AnyMemoryEntry): AnyMemoryEntry {
+  const type = normalizeMemoryType(entry.type)
+  return type === undefined || type === entry.type ? entry : { ...entry, type } as AnyMemoryEntry
 }
 
 /** One MinerU block, as extract.ts reports it. */

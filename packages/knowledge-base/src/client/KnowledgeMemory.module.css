@@ -159,7 +159,7 @@
 
 .table th {
   padding: 6px 10px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
   color: var(--dsw-alias-label-tertiary);
   font: var(--dsw-font-xxxs-strong-11);
   text-align: left;
@@ -168,9 +168,10 @@
 
 .table td {
   padding: 9px 10px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
   font: var(--dsw-font-xxs-12);
   vertical-align: middle;
+  line-height: 1.5;
 }
 
 .table tbody tr:last-child td {

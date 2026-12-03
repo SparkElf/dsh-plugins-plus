@@ -19,6 +19,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button, Input, Modal, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import { KB_API_PREFIX, readKnowledgeJson } from '../api.ts'
+import {
+  MEMORY_SOURCES_COPY,
+  humanizeMemoryEvidence,
+  memorySourcesLocale,
+  shortMemoryId,
+} from '../memoryDisplay.ts'
+import { startMemoryQuickConfig, type QuickConfigDeps } from './memoryQuickConfig.ts'
 import styles from './KnowledgeMemory.module.css'
 
 /** A source pointer attached to one memory. `sessionId` is never rendered. */
@@ -40,7 +47,7 @@ export interface MemoryEntryView {
   id: string
   title: string
   content?: string
-  /** preference / pitfall / fact / sop / episodic; unknown values render as Other. */
+  /** preference / lesson / fact / sop / episodic; unknown values render as Other. */
   type?: string
   /** normal / private / sensitive / secret. */
   privacy?: string
@@ -57,6 +64,12 @@ export interface MemoryEntryView {
   sourceRefs?: MemorySourceRef[]
   /** Explicit resolvability override. */
   sourceResolvable?: boolean
+  /** Raw evidence pointers as stored; the detail renders only the humanized quotes. */
+  evidence?: string[]
+  /** Id of the entry this one replaces; shown as a title or short id, never the uuid. */
+  supersedes?: string
+  /** Readable title of the superseded entry, resolved by the host authority. */
+  supersedesTitle?: string
 }
 
 /** List lifecycle the view renders. */
@@ -146,6 +159,30 @@ export interface KnowledgeMemoryViewProps {
   intervalSaved: boolean
   onIntervalDraftChange: (value: string) => void
   onSaveInterval: () => void
+  /** Saved guardian subagent concurrency. */
+  guardianMaxSubagents: number
+  /** Allowed subagent bounds; reported by the host so the page never guesses. */
+  subagentsMin: number
+  subagentsMax: number
+  /** The number currently typed in the subagents field. */
+  subagentsDraft: string
+  subagentsBusy: boolean
+  subagentsError?: string
+  /** True after a successful save until the field changes again. */
+  subagentsSaved: boolean
+  onSubagentsDraftChange: (value: string) => void
+  onSaveSubagents: () => void
+  /** Saved Git remote backup switch; off until the reader opts in. */
+  gitRemoteEnabled: boolean
+  gitRemoteBusy: boolean
+  gitRemoteError?: string
+  /** True after a successful save until the next toggle. */
+  gitRemoteSaved: boolean
+  onToggleGitRemote: (next: boolean) => void
+  /** Quick-config attempt state; the button opens a guiding conversation. */
+  quickConfigBusy: boolean
+  quickConfigError?: string
+  onQuickConfig: () => void
   list: MemoryListSnapshot
   query: string
   typeFilter: string
@@ -192,6 +229,8 @@ export interface KnowledgeMemoryProps {
   locale?: string
   /** Host hook that opens the source conversation. */
   onOpenSource?: (entry: MemoryEntryView) => void
+  /** Host wiring for the quick-config conversation (create + prompt + open). */
+  quickConfig: QuickConfigDeps
 }
 
 /** Local copy of the documented API names; api.ts is owned by another surface. */
@@ -235,7 +274,8 @@ function numberField(value: unknown, fallback: number): number {
 /** The type label key for one stored type. */
 function typeKey(type: string | undefined): string {
   if (type === 'preference') return 'memoryTypePreference'
-  if (type === 'pitfall') return 'memoryTypePitfall'
+  // `pitfall` is the legacy value of `lesson`; both render the same label.
+  if (type === 'lesson' || type === 'pitfall') return 'memoryTypeLesson'
   if (type === 'fact') return 'memoryTypeFact'
   if (type === 'sop') return 'memoryTypeSop'
   if (type === 'episodic') return 'memoryTypeEpisodic'
@@ -312,6 +352,9 @@ function detailFromPayload(body: Record<string, unknown>, fallback: MemoryEntryV
   const source = typeof body.source === 'object' && body.source !== null
     ? body.source as MemorySourceRef
     : fallback.source
+  const evidence = Array.isArray(entry.evidence)
+    ? (entry.evidence as unknown[]).filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+    : undefined
   return {
     ...fallback,
     ...(typeof body.title === 'string' ? { title: body.title } : {}),
@@ -323,6 +366,9 @@ function detailFromPayload(body: Record<string, unknown>, fallback: MemoryEntryV
       ? { sourceLabel: typeof entry.sourceLabel === 'string' ? entry.sourceLabel : fallback.sourceLabel,
           sourceTime: typeof entry.sourceTime === 'string' ? entry.sourceTime : fallback.sourceTime }
       : {}),
+    ...(evidence === undefined ? {} : { evidence }),
+    ...(typeof entry.supersedes === 'string' && entry.supersedes !== '' ? { supersedes: entry.supersedes } : {}),
+    ...(typeof body.supersedesTitle === 'string' && body.supersedesTitle !== '' ? { supersedesTitle: body.supersedesTitle } : {}),
     ...(source === undefined
       ? {}
       : { source, sourceResolvable: typeof source.sessionId === 'string' && source.sessionId !== '' }),
@@ -330,7 +376,7 @@ function detailFromPayload(body: Record<string, unknown>, fallback: MemoryEntryV
 }
 
 /** One type option in the filter. */
-const TYPE_OPTIONS = ['preference', 'pitfall', 'fact', 'sop'] as const
+const TYPE_OPTIONS = ['preference', 'lesson', 'fact', 'sop'] as const
 
 /** Match one entry against the search term and type filter. */
 function matches(entry: MemoryEntryView, query: string, typeFilter: string): boolean {
@@ -405,6 +451,12 @@ export function KnowledgeMemoryView(props: KnowledgeMemoryViewProps): ReactNode 
   const forgetTarget = props.forgetTarget
   const promotion = props.promotion
   const promotionByMemory = new Map((promotion?.promotions ?? []).map(item => [item.memoryId, item]))
+  // Sources 投影跟随页面 locale（DSH 设置语言）：证据剥离 raw 指针逐条成 bullet，
+  // supersedes 显示 host 解析的标题或短 id。raw 指针只留在 Host 权威，不上页面。
+  const sourcesLocale = memorySourcesLocale(props.locale)
+  const sourcesCopy = MEMORY_SOURCES_COPY[sourcesLocale]
+  const sourcesSep = sourcesLocale === 'en' ? ': ' : '：'
+  const detailEvidence = (detail?.evidence ?? []).map(humanizeMemoryEvidence).filter(item => item !== '')
 
   return (
     <div className={styles.page} data-testid="memory-page">
@@ -414,6 +466,15 @@ export function KnowledgeMemoryView(props: KnowledgeMemoryViewProps): ReactNode 
           <p className={styles.hint}>{t('memoryHint')}</p>
         </div>
         <div className={styles.switchGroup}>
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="memory-quick-config"
+            disabled={props.quickConfigBusy}
+            onClick={props.onQuickConfig}
+          >
+            {t('memoryQuickConfig')}
+          </Button>
           <span className={styles.switchState}>
             {props.enabled ? t('memoryEnabled') : t('memoryPaused')}
           </span>
@@ -425,6 +486,10 @@ export function KnowledgeMemoryView(props: KnowledgeMemoryViewProps): ReactNode 
           />
         </div>
       </header>
+
+      {props.quickConfigError !== undefined && (
+        <p className={styles.error} role="alert" data-testid="memory-quick-config-error">{props.quickConfigError}</p>
+      )}
 
       <section
         className={styles.intervalRow}
@@ -462,6 +527,71 @@ export function KnowledgeMemoryView(props: KnowledgeMemoryViewProps): ReactNode 
         </div>
         {props.intervalError !== undefined && (
           <p className={styles.intervalError} role="alert">{props.intervalError}</p>
+        )}
+      </section>
+
+      <section
+        className={styles.intervalRow}
+        data-testid="memory-subagents"
+        data-saved-subagents={props.guardianMaxSubagents}
+      >
+        <div className={styles.intervalCopy}>
+          <span className={styles.intervalLabel}>{t('memorySubagentsLabel')}</span>
+          <span className={styles.intervalHint}>
+            {t('memorySubagentsHint').replace('{min}', String(props.subagentsMin)).replace('{max}', String(props.subagentsMax))}
+          </span>
+        </div>
+        <div className={styles.intervalControls}>
+          <Input
+            type="number"
+            className={styles.intervalInput}
+            min={props.subagentsMin}
+            max={props.subagentsMax}
+            step={1}
+            value={props.subagentsDraft}
+            disabled={props.subagentsBusy || props.settingsLoading}
+            aria-label={t('memorySubagentsLabel')}
+            onChange={(event: { target: { value: string } }) => { props.onSubagentsDraftChange(event.target.value) }}
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={props.subagentsBusy || props.settingsLoading}
+            onClick={props.onSaveSubagents}
+          >
+            {t('memorySaveSubagents')}
+          </Button>
+          {props.subagentsSaved && (
+            <span className={styles.intervalSaved} role="status">{t('memorySubagentsSaved')}</span>
+          )}
+        </div>
+        {props.subagentsError !== undefined && (
+          <p className={styles.intervalError} role="alert">{props.subagentsError}</p>
+        )}
+      </section>
+
+      <section
+        className={styles.intervalRow}
+        data-testid="memory-git-remote"
+        data-saved-git-remote={props.gitRemoteEnabled}
+      >
+        <div className={styles.intervalCopy}>
+          <span className={styles.intervalLabel}>{t('memoryGitRemoteLabel')}</span>
+          <span className={styles.intervalHint}>{t('memoryGitRemoteHint')}</span>
+        </div>
+        <div className={styles.intervalControls}>
+          <Switch
+            checked={props.gitRemoteEnabled}
+            disabled={props.gitRemoteBusy || props.settingsLoading}
+            onChange={(next: boolean) => { props.onToggleGitRemote(next) }}
+            label={t('memoryGitRemoteLabel')}
+          />
+          {props.gitRemoteSaved && (
+            <span className={styles.intervalSaved} role="status">{t('memoryGitRemoteSaved')}</span>
+          )}
+        </div>
+        {props.gitRemoteError !== undefined && (
+          <p className={styles.intervalError} role="alert">{props.gitRemoteError}</p>
         )}
       </section>
 
@@ -726,6 +856,19 @@ export function KnowledgeMemoryView(props: KnowledgeMemoryViewProps): ReactNode 
                           ))}
                         </ul>
                         )}
+                    {detailEvidence.length > 0 && (
+                      <div className={styles.evidence} data-testid="memory-evidence">
+                        <span className={styles.detailLabel}>{sourcesCopy.evidence}</span>
+                        <ul className={styles.sourceList}>
+                          {detailEvidence.map((item, index) => <li key={index}>{item}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                    {detail.supersedes !== undefined && detail.supersedes !== '' && (
+                      <p className={styles.detailContent} data-testid="memory-supersedes">
+                        {sourcesCopy.supersedes}{sourcesSep}{detail.supersedesTitle ?? shortMemoryId(detail.supersedes)}
+                      </p>
+                    )}
                     {sourceResolvable(detail, props.onOpenSource !== undefined) && (
                       <div className={styles.evidence}>
                         <span className={styles.detailLabel}>{t('memoryDetailEvidence')}</span>
@@ -848,7 +991,7 @@ export function KnowledgeMemoryView(props: KnowledgeMemoryViewProps): ReactNode 
  * @returns The page with its live state.
  */
 export function KnowledgeMemory(props: KnowledgeMemoryProps): ReactNode {
-  const { t, locale, onOpenSource } = props
+  const { t, locale, onOpenSource, quickConfig } = props
   const [enabled, setEnabled] = useState(false)
   const [settingsLoading, setSettingsLoading] = useState(true)
   const [settingsError, setSettingsError] = useState<string | undefined>()
@@ -859,6 +1002,19 @@ export function KnowledgeMemory(props: KnowledgeMemoryProps): ReactNode {
   const [intervalBusy, setIntervalBusy] = useState(false)
   const [intervalError, setIntervalError] = useState<string | undefined>()
   const [intervalSaved, setIntervalSaved] = useState(false)
+  const [guardianMaxSubagents, setGuardianMaxSubagents] = useState(4)
+  const [subagentsMin, setSubagentsMin] = useState(1)
+  const [subagentsMax, setSubagentsMax] = useState(8)
+  const [subagentsDraft, setSubagentsDraft] = useState('4')
+  const [subagentsBusy, setSubagentsBusy] = useState(false)
+  const [subagentsError, setSubagentsError] = useState<string | undefined>()
+  const [subagentsSaved, setSubagentsSaved] = useState(false)
+  const [gitRemoteEnabled, setGitRemoteEnabled] = useState(false)
+  const [gitRemoteBusy, setGitRemoteBusy] = useState(false)
+  const [gitRemoteError, setGitRemoteError] = useState<string | undefined>()
+  const [gitRemoteSaved, setGitRemoteSaved] = useState(false)
+  const [quickConfigBusy, setQuickConfigBusy] = useState(false)
+  const [quickConfigError, setQuickConfigError] = useState<string | undefined>()
   const [list, setList] = useState<MemoryListSnapshot>({ status: 'loading', entries: [] })
   const [query, setQuery] = useState('')
   const [typeFilter, setTypeFilter] = useState('')
@@ -900,6 +1056,18 @@ export function KnowledgeMemory(props: KnowledgeMemoryProps): ReactNode {
       setIntervalDraft(String(minutes))
       setIntervalError(undefined)
       setIntervalSaved(false)
+      const subagents = numberField(body.guardianMaxSubagents, 4)
+      const subagentsMin = numberField(body.subagentsMin, 1)
+      const subagentsMax = numberField(body.subagentsMax, 8)
+      setGuardianMaxSubagents(subagents)
+      setSubagentsMin(subagentsMin)
+      setSubagentsMax(subagentsMax)
+      setSubagentsDraft(String(subagents))
+      setSubagentsError(undefined)
+      setSubagentsSaved(false)
+      setGitRemoteEnabled(body.gitRemoteEnabled === true)
+      setGitRemoteError(undefined)
+      setGitRemoteSaved(false)
     } catch (error: unknown) {
       setSettingsError(failureText(error))
     } finally {
@@ -1048,6 +1216,71 @@ export function KnowledgeMemory(props: KnowledgeMemoryProps): ReactNode {
     }
   }, [intervalDraft, intervalMin, intervalMax, t])
 
+  const saveSubagents = useCallback(async (): Promise<void> => {
+    const parsed = Number(subagentsDraft)
+    if (!Number.isInteger(parsed) || parsed < subagentsMin || parsed > subagentsMax) {
+      setSubagentsError(
+        t('memorySubagentsInvalid').replace('{min}', String(subagentsMin)).replace('{max}', String(subagentsMax)),
+      )
+      setSubagentsSaved(false)
+      return
+    }
+    setSubagentsBusy(true)
+    setSubagentsError(undefined)
+    setSubagentsSaved(false)
+    try {
+      const body = await memoryRequest('memory.save-settings', {
+        guardianMaxSubagents: parsed,
+      })
+      if (body.error !== undefined) throw new Error(body.error)
+      if (typeof body.enabled === 'boolean') setEnabled(body.enabled)
+      const saved = numberField(body.guardianMaxSubagents, parsed)
+      setGuardianMaxSubagents(saved)
+      setSubagentsDraft(String(saved))
+      setSubagentsSaved(true)
+    } catch (error: unknown) {
+      setSubagentsError(failureText(error))
+    } finally {
+      setSubagentsBusy(false)
+    }
+  }, [subagentsDraft, subagentsMin, subagentsMax, t])
+
+  const saveGitRemote = useCallback(async (next: boolean): Promise<void> => {
+    setGitRemoteBusy(true)
+    setGitRemoteError(undefined)
+    setGitRemoteSaved(false)
+    try {
+      const body = await memoryRequest('memory.save-settings', { gitRemoteEnabled: next })
+      if (body.error !== undefined) throw new Error(body.error)
+      if (typeof body.enabled === 'boolean') setEnabled(body.enabled)
+      // The stored answer wins; a Host that does not report the field keeps the
+      // requested value. A failed save leaves the switch where it was.
+      setGitRemoteEnabled(typeof body.gitRemoteEnabled === 'boolean' ? body.gitRemoteEnabled : next)
+      setGitRemoteSaved(true)
+    } catch (error: unknown) {
+      setGitRemoteError(failureText(error))
+    } finally {
+      setGitRemoteBusy(false)
+    }
+  }, [])
+
+  const runQuickConfig = useCallback(async (): Promise<void> => {
+    setQuickConfigBusy(true)
+    setQuickConfigError(undefined)
+    try {
+      const outcome = await startMemoryQuickConfig(quickConfig)
+      if (!outcome.ok) {
+        setQuickConfigError(t(outcome.failure === 'prompt-failed'
+          ? 'memoryQuickConfigPromptFailed'
+          : 'memoryQuickConfigSessionFailed'))
+      }
+    } catch (error: unknown) {
+      setQuickConfigError(failureText(error))
+    } finally {
+      setQuickConfigBusy(false)
+    }
+  }, [quickConfig, t])
+
   const startEdit = useCallback((entry: MemoryEntryView): void => {
     setDetail(undefined)
     setEditError(undefined)
@@ -1194,6 +1427,27 @@ export function KnowledgeMemory(props: KnowledgeMemoryProps): ReactNode {
         setIntervalSaved(false)
       }}
       onSaveInterval={() => { void saveInterval() }}
+      guardianMaxSubagents={guardianMaxSubagents}
+      subagentsMin={subagentsMin}
+      subagentsMax={subagentsMax}
+      subagentsDraft={subagentsDraft}
+      subagentsBusy={subagentsBusy}
+      {...(subagentsError === undefined ? {} : { subagentsError })}
+      subagentsSaved={subagentsSaved}
+      onSubagentsDraftChange={(value) => {
+        setSubagentsDraft(value)
+        setSubagentsError(undefined)
+        setSubagentsSaved(false)
+      }}
+      onSaveSubagents={() => { void saveSubagents() }}
+      gitRemoteEnabled={gitRemoteEnabled}
+      gitRemoteBusy={gitRemoteBusy}
+      {...(gitRemoteError === undefined ? {} : { gitRemoteError })}
+      gitRemoteSaved={gitRemoteSaved}
+      onToggleGitRemote={(next) => { void saveGitRemote(next) }}
+      quickConfigBusy={quickConfigBusy}
+      {...(quickConfigError === undefined ? {} : { quickConfigError })}
+      onQuickConfig={() => { void runQuickConfig() }}
       list={list}
       query={query}
       typeFilter={typeFilter}

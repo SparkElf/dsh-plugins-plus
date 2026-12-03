@@ -1,11 +1,14 @@
 /**
- * Guardian-only tools that write the five memory types and promote a SOP.
+ * Guardian write tools for the five memory types, SOP promotion, AGENTS.md
+ * curation and the derived scene layer, plus owner-scoped scene reads.
  *
  * The guardian session is the single writer of personal memory. Ordinary
  * sessions may read memory through `memory_context` and notify the guardian
  * through `memory_guardian_send`, but they must not call these tools; the
  * execute bodies check the live session against the guardian state before
- * touching a file.
+ * touching a file. The read-only scene actions (`memory_scenes` list/get) are
+ * the exception: they read only the caller's own memory tree — the round-2
+ * close-reading path of two-stage recall — and need no guardian session.
  *
  * The tools stay close to the product vocabulary: the model supplies a type and
  * the type's fields, and the store applies merging, privacy and validation.
@@ -18,11 +21,16 @@ import { asKnowledgeToolError, KnowledgeToolError } from './knowledgeTools.ts'
 import {
   MemoryStore,
   MEMORY_SOP_DIR,
+  entryIsActive,
   type MemoryIndex,
 } from './memoryStore.ts'
 import type { MemoryGraphWriter } from './memoryGraphWriter.ts'
-import type { MemoryEntryInput, MemoryOrigin, Privacy, Sop, SopStatus } from './memoryTypes.ts'
+import type { AnyMemoryEntry, MemoryEntryInput, MemoryEntryStatus, MemoryOrigin, Privacy, Sop, SopStatus } from './memoryTypes.ts'
+import { memoryEntryFallbackTitle, memoryEntryTitle, renderMemoryEntryBody } from './memoryDisplay.ts'
 import { promoteSopToSkill, deleteSopAfterPromotion } from './memorySkillPromotion.ts'
+import { migrateGovernanceToSqlite } from './ruleGovernance.ts'
+import { clusterMemoryScenes, sceneSpecFromCluster } from './memoryScenes.ts'
+import { curateAgentsMdFile, readAgentsMdAutoSection, AgentsMdError } from './memoryAgentsMd.ts'
 import { join } from 'node:path'
 
 /** The Host seam for the guardian write tools. */
@@ -39,6 +47,15 @@ export interface MemoryRecordToolHost {
   skillsRootFor(userId: string): Promise<string>
   /** Whether personal memory is enabled; paused refuses writes. */
   isEnabled?(userId: string): Promise<boolean> | boolean
+  /** 治理权威索引库路径；memory_migrate 顺带把治理计数从 JSON 迁到 SQLite。 */
+  governanceIndexPath?: string
+  /** `<usersRoot>`，治理 JSON 兼容回退根（memory_migrate 读取旧计数）。 */
+  usersRoot?: string
+  /**
+   * 该用户 AGENTS.md 的绝对路径（个人部署 `$DSH_HOME/AGENTS.md`）。
+   * 缺省（如团队部署）时 memory_agents_md 拒绝写入。
+   */
+  agentsMdPathFor?(userId: string): Promise<string>
 }
 
 const jsonOutput = {
@@ -51,6 +68,39 @@ const jsonOutput = {
 
 /** Tool results are JSON objects; the optional-field union is widened here. */
 const asJson = <T>(value: T): Record<string, never> => value as unknown as Record<string, never>
+
+/** 工具 execute 收到的 exec 上下文（结构化窄化）：agent.id 即会话 id，session 承载事件 seq。 */
+interface RecordExecContext {
+  agent?: { id?: string; session?: { id?: string; seq?: number } }
+}
+
+/**
+ * 从 exec 上下文自动注入溯源，不再让 AI 复述 sourceSession/sourceSeqs。
+ *
+ * sourceSession = 写入发生的会话（exec.agent.session.id，回退 agent.id）；
+ * sourceSeqs = 该会话当前已提交事件位置（session.seq-1，即触发本次写入的 tool/call）。
+ * 测试 harness 只提供 agent.id 时，sourceSeqs 缺省。
+ */
+function provenanceFromExec(exec: RecordExecContext): { sourceSession?: string; sourceSeqs?: number[] } {
+  const session = exec.agent?.session
+  const sourceSession = session?.id ?? exec.agent?.id
+  const seq = session?.seq
+  const sourceSeqs = typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0 ? [seq - 1] : undefined
+  return {
+    ...(sourceSession === undefined ? {} : { sourceSession }),
+    ...(sourceSeqs === undefined ? {} : { sourceSeqs }),
+  }
+}
+
+/** 系统注入/派生的元信息：origin 默认 auto、sourceTime=写入时刻、displayTitle 由内容派生、溯源来自 exec。 */
+function systemMetadata(input: MemoryEntryInput, exec: RecordExecContext): Pick<MemoryEntryInput, 'origin' | 'sourceTime' | 'displayTitle' | 'sourceSession' | 'sourceSeqs'> {
+  return {
+    origin: 'auto' as MemoryOrigin,
+    sourceTime: new Date().toISOString(),
+    displayTitle: memoryEntryFallbackTitle(input as unknown as AnyMemoryEntry),
+    ...provenanceFromExec(exec),
+  }
+}
 
 /** One human-readable SOP body from its structured fields. */
 function sopBody(sop: Sop): string {
@@ -102,34 +152,43 @@ function inputFromArgs(args: Record<string, unknown>): MemoryEntryInput {
     ...(typeof args.scenario === 'string' ? { scenario: args.scenario } : {}),
     ...(typeof args.taskType === 'string' ? { taskType: args.taskType } : {}),
     ...(Array.isArray(args.entities) ? { entities: args.entities as string[] } : {}),
-    ...(typeof args.sourceSession === 'string' ? { sourceSession: args.sourceSession } : {}),
-    ...(typeof args.sourceTime === 'string' ? { sourceTime: args.sourceTime } : {}),
-    ...(typeof args.displayTitle === 'string' ? { displayTitle: args.displayTitle } : {}),
     ...(typeof args.sourceLabel === 'string' ? { sourceLabel: args.sourceLabel } : {}),
-    ...(Array.isArray(args.sourceSeqs) ? { sourceSeqs: args.sourceSeqs as number[] } : {}),
-    ...(typeof args.origin === 'string' ? { origin: args.origin as MemoryOrigin } : {}),
     ...(Array.isArray(args.tags) ? { tags: args.tags as string[] } : {}),
     ...(Array.isArray(args.evidence) ? { evidence: args.evidence as string[] } : {}),
     ...(typeof args.credentialRef === 'string' ? { credentialRef: args.credentialRef } : {}),
     ...(typeof args.supersedes === 'string' ? { supersedes: args.supersedes } : {}),
     ...(typeof args.body === 'string' ? { body: args.body } : {}),
   }
+  // Row lifecycle (active/superseded/archived) for the non-SOP types; a SOP's
+  // `status` argument is its own lifecycle and is handled in the sop branch.
+  const rowStatus = typeof args.status === 'string' ? { status: args.status as MemoryEntryStatus } : {}
   if (type === 'preference') {
-    return { ...common, type, topic: String(args.topic ?? ''), value: String(args.value ?? '') }
+    return { ...common, ...rowStatus, type, topic: String(args.topic ?? ''), value: String(args.value ?? '') }
   }
-  if (type === 'pitfall') {
+  if (type === 'lesson' || type === 'pitfall') {
+    // `pitfall` is the legacy value of `lesson`; writes normalize to lesson.
+    const aliases = Array.isArray(args.aliases) ? args.aliases as string[] : []
+    if (aliases.length === 0 || aliases.some(item => typeof item !== 'string' || item.trim() === '')) {
+      throw new KnowledgeToolError(
+        'invalid',
+        'lesson requires a non-empty "aliases" array of bilingual (zh+en) synonym trigger words, e.g. ["踩坑", "pitfall", "教训"]',
+      )
+    }
     return {
       ...common,
-      type,
+      ...rowStatus,
+      type: 'lesson',
       errorSignature: String(args.errorSignature ?? ''),
       context: String(args.context ?? ''),
       solution: String(args.solution ?? ''),
       ...(Array.isArray(args.appliesTo) ? { appliesTo: args.appliesTo as string[] } : {}),
+      aliases,
     }
   }
   if (type === 'episodic') {
     return {
       ...common,
+      ...rowStatus,
       type,
       summary: String(args.summary ?? ''),
       ...(typeof args.request === 'string' ? { request: args.request } : {}),
@@ -140,6 +199,7 @@ function inputFromArgs(args: Record<string, unknown>): MemoryEntryInput {
   if (type === 'fact') {
     return {
       ...common,
+      ...rowStatus,
       type,
       factKind: String(args.factKind ?? 'clarification') as never,
       key: String(args.key ?? ''),
@@ -160,7 +220,7 @@ function inputFromArgs(args: Record<string, unknown>): MemoryEntryInput {
       ...(Array.isArray(args.successCriteria) ? { successCriteria: args.successCriteria as string[] } : {}),
     }
   }
-  throw new KnowledgeToolError('invalid', 'type must be preference, pitfall, episodic, fact or sop')
+  throw new KnowledgeToolError('invalid', 'type must be preference, lesson, episodic, fact or sop')
 }
 
 /** Build the two guardian write tools. */
@@ -169,17 +229,23 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
     defineTool({
       name: 'memory_record',
       description: 'Write one personal-memory entry. Reserved for the memory guardian session. '
-        + 'type is preference, pitfall, episodic, fact or sop. The store merges by topic/error signature/fact key, '
-        + 'enforces privacy (secret requires credentialRef, never a plaintext secret), and updates the personal memory graph.',
+        + 'type is preference, lesson, episodic, fact or sop (legacy "pitfall" maps to lesson). Supply the type\'s content fields and optional tags; '
+        + 'a lesson MUST carry aliases: bilingual zh+en synonym trigger words that raise BM25 recall. '
+        + 'the system auto-injects id/createdAt/sourceTime/origin/privacy-default and derives displayTitle, and stamps '
+        + 'sourceSession/sourceSeqs from the calling session — do not restate them. The store merges by topic/error '
+        + 'signature/fact key, enforces privacy (secret requires credentialRef, never a plaintext secret), writes one '
+        + 'file per entry, and updates the personal memory graph. A superseded entry keeps its file with '
+        + 'status=superseded + supersededBy; recall reads active entries only.',
       parameters: {
-        type: { type: 'string', required: true, description: 'preference | pitfall | episodic | fact | sop' },
+        type: { type: 'string', required: true, description: 'preference | lesson | episodic | fact | sop' },
         action: { type: 'string', description: 'For sop: create (default), update or delete.' },
         topic: { type: 'string', description: 'Preference topic (merge key).' },
         value: { type: 'string', description: 'Preference value.' },
-        errorSignature: { type: 'string', description: 'Pitfall dedupe key.' },
-        context: { type: 'string', description: 'Pitfall context.' },
-        solution: { type: 'string', description: 'Pitfall solution.' },
-        appliesTo: { type: 'array', items: { type: 'string' }, description: 'Pitfall applicability.' },
+        errorSignature: { type: 'string', description: 'Lesson dedupe key.' },
+        context: { type: 'string', description: 'Lesson context.' },
+        solution: { type: 'string', description: 'Lesson solution.' },
+        appliesTo: { type: 'array', items: { type: 'string' }, description: 'Lesson applicability.' },
+        aliases: { type: 'array', items: { type: 'string' }, description: 'Lesson bilingual (zh+en) aliases / synonym trigger words; required for lesson.' },
         summary: { type: 'string', description: 'Episodic summary.' },
         request: { type: 'string', description: 'Episodic request.' },
         outcome: { type: 'string', description: 'Episodic outcome.' },
@@ -194,18 +260,13 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
         steps: { type: 'array', items: { type: 'string' }, description: 'SOP steps.' },
         tools: { type: 'array', items: { type: 'string' }, description: 'SOP tools/parameters.' },
         successCriteria: { type: 'array', items: { type: 'string' }, description: 'SOP success criteria.' },
-        status: { type: 'string', description: 'SOP status: draft | testing | promoted | dropped' },
+        status: { type: 'string', description: 'SOP: draft | testing | promoted | dropped. Other types: row lifecycle active (default) | superseded | archived; recall reads active only.' },
         privacy: { type: 'string', description: 'normal | private | sensitive | secret (secret requires credentialRef)' },
         app: { type: 'string', description: 'Application id (free string).' },
         scenario: { type: 'string', description: 'Scenario text.' },
         taskType: { type: 'string', description: 'Task type.' },
         entities: { type: 'array', items: { type: 'string' }, description: 'Entities/links.' },
-        sourceSession: { type: 'string', description: 'Source session id (internal locator; never shown in lists).' },
-        sourceTime: { type: 'string', description: 'When the remembered thing happened.' },
-        displayTitle: { type: 'string', description: 'Short user-facing title (<= 20 chars); no tool names, paths or session ids.' },
         sourceLabel: { type: 'string', description: 'Human-readable source snapshot, e.g. a session title or scenario.' },
-        sourceSeqs: { type: 'array', items: { type: 'number' }, description: 'Evidence event seqs inside the source session.' },
-        origin: { type: 'string', description: 'auto (extracted) or explicit (user asked to remember).' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Tags.' },
         evidence: { type: 'array', items: { type: 'string' }, description: 'Evidence pointers/quotes.' },
         credentialRef: { type: 'string', description: 'Credential reference for privacy=secret.' },
@@ -213,7 +274,7 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
         body: { type: 'string', description: 'Optional free body.' },
       },
       output: jsonOutput,
-      execute: async (args: Record<string, unknown>, exec: { agent?: { id?: string } }) => {
+      execute: async (args: Record<string, unknown>, exec: RecordExecContext) => {
         try {
           const caller = await requireGuardian(host, exec.agent?.id)
           const store = await host.storeFor(caller.userId)
@@ -238,21 +299,21 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
               ...(typeof args.app === 'string' ? { app: args.app } : {}),
               ...(typeof args.scenario === 'string' ? { scenario: args.scenario } : {}),
               ...(typeof args.sourceLabel === 'string' ? { sourceLabel: args.sourceLabel } : {}),
-              ...(Array.isArray(args.sourceSeqs) ? { sourceSeqs: args.sourceSeqs as number[] } : {}),
-              ...(typeof args.origin === 'string' ? { origin: args.origin as MemoryOrigin } : {}),
+              ...provenanceFromExec(exec),
             }
             const updated = await store.updateSop(slug, patch)
             await writer.registerPath(updated.path)
             return asJson({ ok: true, type, action: 'update', id: updated.sop.id, slug, version: updated.sop.version, path: updated.path })
           }
-          const input = inputFromArgs(args)
+          const base = inputFromArgs(args)
+          const input = { ...base, ...systemMetadata(base, exec) } as MemoryEntryInput
           if (input.type === 'preference') {
             const written = await store.upsertPreference(input)
             await writer.registerPath(written.path)
             return asJson({ ok: true, ...written })
           }
-          if (input.type === 'pitfall') {
-            const written = await store.upsertPitfall(input)
+          if (input.type === 'lesson') {
+            const written = await store.upsertLesson(input)
             await writer.registerPath(written.path)
             return asJson({ ok: true, ...written })
           }
@@ -301,6 +362,200 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
           await writer.syncAll()
           return asJson({ ok: true, slug, skillPath, promoted: true })
         } catch (error) {
+          throw asKnowledgeToolError(error)
+        }
+      },
+    }),
+    defineTool({
+      name: 'memory_migrate',
+      description: 'One-shot storage de-noise migration, reserved for the memory guardian session (run it during dream). '
+        + 'Rewrites legacy per-entry/aggregate memory md into the clean zero-frontmatter layout (body + ## Sources), '
+        + 'renames the legacy pitfall type/directory to lesson (old pitfall/<id>.md files are backed up and moved to lesson/<id>.md), '
+        + 'populates the SQLite metadata authority (kb_memory_meta), backs up and deletes the legacy aggregate files '
+        + '(偏好.md/踩坑.md/事实.md) so storage is pure per-entry, '
+        + 'and seeds the SQLite governance authority (kb_rule_governance) from the legacy rule-governance.json. '
+        + 'Also refreshes the human-readable Sources section of already-migrated files to the current format '
+        + '(settings locale, evidence quotes without raw session-id/seq pointers, short supersedes ids); body bytes stay untouched. '
+        + 'Idempotent and rollback-safe: changed files are backed up first and the backup dir is returned. '
+        + 'Call with rollback=<backupDir> to restore the pre-migration files. Does not touch knowledge documents or graphs.',
+      parameters: {
+        rollback: { type: 'string', description: 'A previous backupDir (relative to the memory root) to restore instead of migrating.' },
+      },
+      output: jsonOutput,
+      execute: async (args: { rollback?: string }, exec: { agent?: { id?: string } }) => {
+        try {
+          const caller = await requireGuardian(host, exec.agent?.id)
+          const store = await host.storeFor(caller.userId)
+          if (typeof args.rollback === 'string' && args.rollback.trim() !== '') {
+            const result = await store.rollbackMigration(args.rollback.trim())
+            return asJson({ ok: true, action: 'rollback', ...result })
+          }
+          const md = await store.migrateToPerEntry()
+          const governance = host.governanceIndexPath !== undefined && host.usersRoot !== undefined
+            ? await migrateGovernanceToSqlite({ indexPath: host.governanceIndexPath, usersRoot: host.usersRoot, userId: caller.userId })
+            : undefined
+          return asJson({ ok: true, action: 'migrate', ...md, ...(governance === undefined ? {} : { governance }) })
+        } catch (error) {
+          throw asKnowledgeToolError(error)
+        }
+      },
+    }),
+    defineTool({
+      name: 'memory_scenes',
+      description: 'Sync or refine the derived scene layer of the personal memory graph, and read one scene\'s members. '
+        + 'action=sync (guardian only) clusters active entries by sourceSession + shared entities/tags and rebuilds scene topic nodes '
+        + '(scenes/<id>.md, body = cues) with has_member edges; hand-refined scenes survive re-sync. '
+        + 'action=list (owner read) returns current scenes with members. action=get (owner read) returns one scene\'s '
+        + 'cues plus its member entries in full — the two-stage recall round 2 after memory_search returned scene '
+        + 'summaries; no guardian session required. action=update (guardian only) refines one scene title/cues — cues MUST '
+        + 'carry bilingual zh+en alias/synonym trigger words so pure BM25 recall can hit the scene. '
+        + 'Scenes are a derived view, not a second authority; cross-scene relations use the overview graph links (kg_add graph=总图).',
+      parameters: {
+        action: { type: 'string', description: 'sync (default) | list | get | update.' },
+        sceneId: { type: 'string', description: 'Scene id for action=get/update.' },
+        title: { type: 'string', description: 'New scene title (update).' },
+        cues: { type: 'string', description: 'New scene cues (update); include zh+en aliases/synonym trigger words.' },
+      },
+      output: jsonOutput,
+      execute: async (args: Record<string, unknown>, exec: { agent?: { id?: string } }) => {
+        try {
+          const action = String(args.action ?? 'sync')
+          // list/get are owner-scoped reads of the caller's own memory tree
+          // (two-stage recall round 2); sync/update stay guardian-only writes.
+          if (action === 'list' || action === 'get') {
+            const caller = await host.resolveCaller()
+            if (host.isEnabled !== undefined && !await host.isEnabled(caller.userId)) {
+              throw new KnowledgeToolError('forbidden', 'memory is paused; enable it in Knowledge Base → Memory before reading scenes')
+            }
+            const writer = host.graphWriterFor(caller.userId)
+            if (action === 'list') {
+              return asJson({ ok: true, action, scenes: await writer.listScenes() })
+            }
+            const sceneId = String(args.sceneId ?? '')
+            if (sceneId === '') throw new KnowledgeToolError('invalid', 'action=get requires sceneId')
+            const scene = (await writer.listScenes()).find(candidate => candidate.id === sceneId)
+            if (scene === undefined) throw new KnowledgeToolError('not-found', 'no scene with id ' + JSON.stringify(sceneId))
+            const store = await host.storeFor(caller.userId)
+            const memberPaths = new Set(scene.members)
+            const members = (await store.listEntries())
+              .filter(entry => memberPaths.has(entry.path))
+              // Same model-facing privacy/lifecycle filter as the context resolver.
+              .filter(entry => entry.privacy === 'normal' || entry.privacy === 'private')
+              .filter(entry => entry.type === 'sop' || entryIsActive(entry))
+              .filter(entry => !(entry.type === 'sop' && (entry.status === 'dropped' || entry.status === 'promoted')))
+              .map(entry => ({
+                id: entry.id,
+                type: entry.type,
+                title: memoryEntryTitle(entry),
+                path: entry.path,
+                body: renderMemoryEntryBody(entry),
+              }))
+            return asJson({
+              ok: true,
+              action,
+              sceneId,
+              title: scene.title,
+              cues: scene.cues,
+              origin: scene.origin,
+              memberCount: scene.members.length,
+              members,
+            })
+          }
+          const caller = await requireGuardian(host, exec.agent?.id)
+          const store = await host.storeFor(caller.userId)
+          const writer = host.graphWriterFor(caller.userId)
+          if (action === 'update') {
+            const sceneId = String(args.sceneId ?? '')
+            if (sceneId === '') throw new KnowledgeToolError('invalid', 'action=update requires sceneId')
+            const title = typeof args.title === 'string' ? args.title : undefined
+            const cues = typeof args.cues === 'string' ? args.cues : undefined
+            if (title === undefined && cues === undefined) throw new KnowledgeToolError('invalid', 'action=update requires title or cues')
+            const result = await writer.updateScene(sceneId, { ...(title === undefined ? {} : { title }), ...(cues === undefined ? {} : { cues }) })
+            return asJson({ ok: true, action, sceneId, ...result })
+          }
+          if (action !== 'sync') throw new KnowledgeToolError('invalid', 'action must be sync, list, get or update')
+          const listed = await store.listEntries()
+          const clusters = clusterMemoryScenes(listed.map(entry => ({
+            id: entry.id,
+            type: entry.type,
+            path: entry.path,
+            title: memoryEntryTitle(entry),
+            ...(entry.sourceSession === undefined ? {} : { sourceSession: entry.sourceSession }),
+            ...(entry.entities === undefined ? {} : { entities: entry.entities }),
+            ...(entry.tags === undefined ? {} : { tags: entry.tags }),
+          })))
+          const specs = clusters.map(sceneSpecFromCluster)
+          const result = await writer.syncScenes(specs)
+          return asJson({
+            ok: true,
+            action,
+            sceneCount: specs.length,
+            scenes: specs.map(spec => ({ id: spec.id, title: spec.title, members: spec.memberPaths.length })),
+            graphChanged: result.changed,
+            note: specs.length > 0 ? 'Refine each scene cues with bilingual zh+en alias trigger words via action=update.' : undefined,
+          })
+        } catch (error) {
+          throw asKnowledgeToolError(error)
+        }
+      },
+    }),
+    defineTool({
+      name: 'memory_agents_md',
+      description: 'Read or curate the guardian-owned auto section of the user\'s AGENTS.md (the general-must instruction channel). '
+        + 'Reserved for the memory guardian session. action=read returns the current auto lines and the user-area size. '
+        + 'action=write replaces the fenced auto section (<!-- dsh:auto:start/end -->) with the given rules: everything outside '
+        + 'the fences is user-locked and never touched; hard cap 150 lines; identical lines dedupe; every changed write leaves a '
+        + 'git commit trail. Each rule needs a sourceRef (memory entry / governance rule id) as curation evidence; '
+        + 'explicitUserDirective=true bypasses that gate for an explicit user global hard directive. '
+        + 'Write only between rounds (dream/idle): sessions freeze their AGENTS.md snapshot at start/compaction for Prompt Cache. '
+        + 'The guardian LLM judges generality (strictly general, or counts above threshold + fairly general) per the memory skill.',
+      parameters: {
+        action: { type: 'string', description: 'read (default) | write.' },
+        rules: {
+          type: 'array',
+          description: 'Desired auto-section rules for action=write (full replacement; read first, merge/prune, then write).',
+          items: {
+            type: 'object',
+            additionalProperties: true,
+            properties: {
+              text: { type: 'string', required: true, description: 'One single-line general-must rule.' },
+              sourceRef: { type: 'string', description: 'Evidence: memory entry id / governance rule id / user directive quote.' },
+            },
+          },
+        },
+        explicitUserDirective: { type: 'boolean', description: 'True when the user explicitly gave a global hard directive; bypasses the sourceRef gate.' },
+      },
+      output: jsonOutput,
+      execute: async (args: Record<string, unknown>, exec: { agent?: { id?: string } }) => {
+        try {
+          const caller = await requireGuardian(host, exec.agent?.id)
+          if (host.agentsMdPathFor === undefined) {
+            throw new KnowledgeToolError('forbidden', 'AGENTS.md curation is wired for personal deployments only')
+          }
+          const path = await host.agentsMdPathFor(caller.userId)
+          const action = String(args.action ?? 'read')
+          if (action === 'read') {
+            return asJson({ ok: true, action, path, ...await readAgentsMdAutoSection(path) })
+          }
+          if (action !== 'write') throw new KnowledgeToolError('invalid', 'action must be read or write')
+          const raw = args.rules
+          if (!Array.isArray(raw)) throw new KnowledgeToolError('invalid', 'action=write requires a rules array')
+          const rules = raw.map(item => {
+            if (typeof item !== 'object' || item === null) throw new KnowledgeToolError('invalid', 'each rule must be an object')
+            const record = item as Record<string, unknown>
+            return {
+              text: String(record.text ?? ''),
+              ...(typeof record.sourceRef === 'string' ? { sourceRef: record.sourceRef } : {}),
+            }
+          })
+          const result = await curateAgentsMdFile({
+            path,
+            rules,
+            ...(args.explicitUserDirective === true ? { explicitUserDirective: true } : {}),
+          })
+          return asJson({ ok: true, action, path, ...result })
+        } catch (error) {
+          if (error instanceof AgentsMdError) throw new KnowledgeToolError('invalid', error.message)
           throw asKnowledgeToolError(error)
         }
       },

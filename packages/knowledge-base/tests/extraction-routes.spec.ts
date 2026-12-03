@@ -7,6 +7,8 @@ import {
   apply,
   extractionOutcomeOf,
 } from '../src/index.ts'
+import { fakeContextServices } from './helpers/fakeContextServices.ts'
+import { reviewContextResponse, withReviewContextFallback } from './helpers/reviewContext.ts'
 
 /**
  * Upload and extraction are two promises, and these tests pin that separation.
@@ -30,7 +32,9 @@ const temporaryDirectories: string[] = []
 
 afterEach(async () => {
   vi.unstubAllGlobals()
-  await Promise.all(temporaryDirectories.splice(0).map(path => rm(path, { recursive: true, force: true }).catch(() => undefined)))
+  // maxRetries: `apply` probes the overview store root in the background; a plain
+  // recursive rm can race that legitimate startup write with ENOTEMPTY.
+  await Promise.all(temporaryDirectories.splice(0).map(path => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }).catch(() => undefined)))
 })
 
 /** A root whose three trees are isolated per test. */
@@ -61,9 +65,14 @@ async function fixtureRoot(): Promise<{ root: string; config: typeof CONFIG }> {
 function fakeHost(options: { fetchImpl: typeof fetch; mineruPort?: () => number }) {
   const routes: Array<{ path: string; handler: (req: unknown, res: unknown) => Promise<void> | void }> = []
   const disposers: Array<() => unknown> = []
-  vi.stubGlobal('fetch', options.fetchImpl)
+  // The route permission gate asks `/api/ai/review/context`; these stubs answer
+  // identity and per-path resolve only, so their 404 fallback gets a real
+  // operator context there. Explicit answers pass through untouched.
+  vi.stubGlobal('fetch', withReviewContextFallback(options.fetchImpl))
   disposers.push(() => { vi.unstubAllGlobals() })
   const ctx = {
+    // Cordis service seam for the optional services `apply` resolves/provides.
+    ...fakeContextServices(),
     inject(_deps: readonly string[], _run: (scoped: unknown) => void) {},
     effect(factory: () => () => unknown) { disposers.push(factory()) },
     credentials: {
@@ -185,6 +194,9 @@ describe('an upload answers before extraction', () => {
       if (url.includes('/resource-permissions/resolve')) {
         return new Response(JSON.stringify({ canRead: true, canWrite: true }), { status: 200 })
       }
+      // The gate's context must resolve: what hangs is the MinerU parse, not
+      // the permission service.
+      if (url.includes('/api/ai/review/context')) return reviewContextResponse()
       return new Promise<Response>(() => { /* never settles */ })
     }) as unknown as typeof fetch
     const { ctx, routes, disposers } = fakeHost({ fetchImpl: hangingFetch })

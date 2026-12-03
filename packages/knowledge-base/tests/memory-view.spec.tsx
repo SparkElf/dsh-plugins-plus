@@ -16,8 +16,10 @@ import type { KnowledgeMemoryViewProps, MemoryEntryView } from '../src/client/Kn
 // The primitives package imports CSS at module scope; these stand-ins keep the
 // renderer focused on the memory markup rather than the host component library.
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => {
-  const Button = (props: { children?: unknown; onClick?: () => void; disabled?: boolean }) => (
-    <button type="button" onClick={props.onClick} disabled={props.disabled}>{props.children as never}</button>
+  // The real Button passes native attributes through; the stand-in keeps that
+  // contract so a data-testid on a Button is assertable here too.
+  const Button = (props: { children?: unknown; onClick?: () => void; disabled?: boolean; 'data-testid'?: string }) => (
+    <button type="button" onClick={props.onClick} disabled={props.disabled} data-testid={props['data-testid']}>{props.children as never}</button>
   )
   const Input = (props: { value?: string; onChange?: (event: { target: { value: string } }) => void; placeholder?: string; className?: string; 'aria-label'?: string }) => (
     <input
@@ -72,7 +74,7 @@ const entries: MemoryEntryView[] = [
     id: 'm-pitfall',
     title: '文件写入路径错误',
     content: '写入前先确认目录存在。',
-    type: 'pitfall',
+    type: 'lesson',
     privacy: 'normal',
     updatedAt: iso(1),
     source: { label: '历史会话', at: iso(1), sessionId: 'session-abc-123' },
@@ -114,6 +116,20 @@ function baseProps(overrides: Partial<KnowledgeMemoryViewProps> = {}): Knowledge
     intervalSaved: false,
     onIntervalDraftChange: () => undefined,
     onSaveInterval: () => undefined,
+    guardianMaxSubagents: 4,
+    subagentsMin: 1,
+    subagentsMax: 8,
+    subagentsDraft: '4',
+    subagentsBusy: false,
+    subagentsSaved: false,
+    onSubagentsDraftChange: () => undefined,
+    onSaveSubagents: () => undefined,
+    gitRemoteEnabled: false,
+    gitRemoteBusy: false,
+    gitRemoteSaved: false,
+    onToggleGitRemote: () => undefined,
+    quickConfigBusy: false,
+    onQuickConfig: () => undefined,
     list: { status: 'ready', entries },
     query: '',
     typeFilter: '',
@@ -202,9 +218,9 @@ describe('memory table', () => {
 
   it('filters by search term and by type', () => {
     expect((render({ query: '结论' }).match(/data-testid="memory-row"/g) ?? [])).toHaveLength(1)
-    expect((render({ typeFilter: 'pitfall' }).match(/data-testid="memory-row"/g) ?? [])).toHaveLength(1)
-    expect(render({ typeFilter: 'pitfall' })).toContain('文件写入路径错误')
-    expect(render({ typeFilter: 'pitfall' })).not.toContain('结论先行')
+    expect((render({ typeFilter: 'lesson' }).match(/data-testid="memory-row"/g) ?? [])).toHaveLength(1)
+    expect(render({ typeFilter: 'lesson' })).toContain('文件写入路径错误')
+    expect(render({ typeFilter: 'lesson' })).not.toContain('结论先行')
     expect(render({ query: '没有这个' })).toContain('没有匹配的记忆。')
   })
 
@@ -229,6 +245,59 @@ describe('memory table', () => {
   it('shows an interval validation error', () => {
     const html = render({ intervalError: '请输入 15–1440 之间的整数分钟。' })
     expect(html).toContain('请输入 15–1440 之间的整数分钟。')
+  })
+
+  it('renders the guardian subagents with the saved value and bounds', () => {
+    const html = render({ guardianMaxSubagents: 6, subagentsDraft: '6' })
+    expect(html).toContain('data-testid="memory-subagents"')
+    expect(html).toContain('守护子代理数')
+    expect(html).toContain('1–8')
+    expect(html).toContain('value="6"')
+    expect(html).toContain('保存')
+    expect(html).toContain('data-saved-subagents="6"')
+  })
+
+  it('shows a subagents validation error', () => {
+    const html = render({ subagentsError: '请输入 1–8 之间的整数。' })
+    expect(html).toContain('请输入 1–8 之间的整数。')
+  })
+
+  it('renders the quick-config button in the header', () => {
+    const html = render()
+    expect(html).toContain('data-testid="memory-quick-config"')
+    expect(html).toContain('快速配置')
+    // The button sits in the header, before the settings rows.
+    expect(html.indexOf('data-testid="memory-quick-config"')).toBeLessThan(html.indexOf('data-testid="memory-interval"'))
+    const busy = render({ quickConfigBusy: true })
+    const tag = busy.slice(busy.lastIndexOf('<button', busy.indexOf('data-testid="memory-quick-config"')))
+    expect(tag.slice(0, tag.indexOf('>'))).toContain('disabled')
+  })
+
+  it('shows a quick-config failure without hiding the page', () => {
+    const html = render({ quickConfigError: '无法新建引导会话，请重试。' })
+    expect(html).toContain('data-testid="memory-quick-config-error"')
+    expect(html).toContain('无法新建引导会话，请重试。')
+    expect(html).toContain('data-testid="memory-page"')
+  })
+
+  it('renders the Git remote backup switch off by default', () => {
+    const html = render()
+    expect(html).toContain('data-testid="memory-git-remote"')
+    expect(html).toContain('Git 远程备份')
+    expect(html).toContain('默认关闭')
+    expect(html).toContain('data-saved-git-remote="false"')
+    const section = html.slice(html.indexOf('data-testid="memory-git-remote"'), html.indexOf('data-testid="memory-git-remote"') + 2000)
+    expect(section).toContain('aria-checked="false"')
+  })
+
+  it('renders the Git remote backup switch on with a saved marker and error', () => {
+    const html = render({ gitRemoteEnabled: true, gitRemoteSaved: true })
+    expect(html).toContain('data-saved-git-remote="true"')
+    const section = html.slice(html.indexOf('data-testid="memory-git-remote"'))
+    expect(section).toContain('aria-checked="true"')
+    expect(section).toContain('已保存')
+    const failed = render({ gitRemoteError: '网络错误' })
+    expect(failed).toContain('网络错误')
   })
 
   it('shows loading and error states', () => {
@@ -275,6 +344,31 @@ describe('memory confirmations', () => {
     expect(confirm).toContain("memoryRequest('memory.set-enabled', { enabled: target })")
     expect(confirm).not.toContain('consolidationIntervalMinutes:')
   })
+
+  it('validates and persists the subagent limit through one save-settings call', async () => {
+    const source = await readFile(new URL('../src/client/KnowledgeMemory.tsx', import.meta.url), 'utf8')
+    const save = source.slice(source.indexOf('const saveSubagents'), source.indexOf('const startEdit'))
+    expect(save).toContain("t('memorySubagentsInvalid')")
+    expect(save).toContain("memoryRequest('memory.save-settings'")
+    expect(save).toContain('guardianMaxSubagents: parsed')
+  })
+
+  it('persists the Git remote switch through one save-settings call', async () => {
+    const source = await readFile(new URL('../src/client/KnowledgeMemory.tsx', import.meta.url), 'utf8')
+    const save = source.slice(source.indexOf('const saveGitRemote'), source.indexOf('const runQuickConfig'))
+    expect(save).toContain("memoryRequest('memory.save-settings', { gitRemoteEnabled: next })")
+    // A failed save must not flip the stored switch optimistically.
+    expect(save).toContain('setGitRemoteError(failureText(error))')
+  })
+
+  it('runs quick config through the injected session orchestration', async () => {
+    const source = await readFile(new URL('../src/client/KnowledgeMemory.tsx', import.meta.url), 'utf8')
+    const run = source.slice(source.indexOf('const runQuickConfig'), source.indexOf('const startEdit'))
+    expect(run).toContain('startMemoryQuickConfig(quickConfig)')
+    expect(run).toContain("t(outcome.failure === 'prompt-failed'")
+    // The page itself never creates sessions or sends prompts; the launcher does.
+    expect(source).not.toContain('sessions.create')
+  })
 })
 
 describe('memory detail', () => {
@@ -297,6 +391,42 @@ describe('memory detail', () => {
     expect(html).toContain('指标排查')
     expect(html).toContain('驾驶舱下钻')
   })
+
+  it('renders humanized evidence bullets and a short supersedes, localized by props.locale (zh)', () => {
+    const html = render({
+      detail: {
+        ...entries[0]!,
+        evidence: ['934c76da USER seq4975：就不该叫红线应该叫规则 rules', 'seq5014：是否强制注入看稳定触发'],
+        supersedes: 'mem-bbbbbbbb-1111-2222-3333-444444444444',
+      },
+    })
+    expect(html).toContain('data-testid="memory-evidence"')
+    expect(html).toContain('就不该叫红线应该叫规则 rules')
+    expect(html).toContain('是否强制注入看稳定触发')
+    // raw 指针不上页面。
+    expect(html).not.toContain('934c76da')
+    expect(html).not.toContain('seq4975')
+    expect(html).toContain('data-testid="memory-supersedes"')
+    expect(html).toContain('替代：mem-bbbbbbbb')
+    expect(html).not.toContain('mem-bbbbbbbb-1111-2222-3333-444444444444')
+  })
+
+  it('localizes the Sources projection to English when props.locale is en', () => {
+    const html = render({
+      locale: 'en-US',
+      detail: {
+        ...entries[0]!,
+        evidence: ['934c76da USER seq4975：call them rules'],
+        supersedes: 'mem-bbbbbbbb-1111-2222-3333-444444444444',
+        supersedesTitle: 'Old preference',
+      },
+    })
+    expect(html).toContain('data-testid="memory-evidence"')
+    expect(html).toContain('call them rules')
+    expect(html).not.toContain('934c76da')
+    expect(html).toContain('Supersedes: Old preference')
+    expect(html).not.toContain('替代：')
+  })
 })
 
 describe('panel integration source shape', () => {
@@ -313,6 +443,12 @@ describe('panel integration source shape', () => {
     expect(source).toContain('<KnowledgeMemory')
     expect(source).toContain("if (selection.kind === 'memory') return t('menu.memory')")
   })
+
+  it('wires the memory page quick config to the shared session launcher', async () => {
+    const source = await readFile(new URL('../src/client/KnowledgePanel.tsx', import.meta.url), 'utf8')
+    const mount = source.slice(source.indexOf('<KnowledgeMemory'), source.indexOf('/>', source.indexOf('<KnowledgeMemory')))
+    expect(mount).toContain('quickConfig={createSessionLauncher(props.ctx as SessionLauncherContext | undefined)}')
+  })
 })
 describe('memory promotion surface', () => {
   const basePromotion = {
@@ -320,7 +456,7 @@ describe('memory promotion surface', () => {
       id: 'mp-1',
       memoryId: 'm-pitfall',
       title: '文件写入路径错误',
-      type: 'pitfall',
+      type: 'lesson',
       status: 'pending' as const,
       targetScope: 'department' as const,
       departmentCode: 'dept-a',
@@ -373,7 +509,7 @@ describe('memory promotion surface', () => {
         reviewQueue: [
           {
             promotion: {
-              id: 'mp-1', memoryId: 'm-pitfall', title: '文件写入路径错误', type: 'pitfall',
+              id: 'mp-1', memoryId: 'm-pitfall', title: '文件写入路径错误', type: 'lesson',
               content: '写入前先确认目录存在。',
               status: 'pending', targetScope: 'department', departmentCode: 'dept-a', selfApproval: true,
             },

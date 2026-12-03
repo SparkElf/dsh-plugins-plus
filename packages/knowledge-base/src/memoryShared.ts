@@ -3,7 +3,7 @@
  *
  * A promotion (design §17.4, §22) writes one approved document under
  * `<scope>/记忆共享/<promotion-id>.md` and registers it in
- * `<scope>/.graphs/shared-memory/graph.json`. Those documents have no personal
+ * `<scope>/.graphs/shared-memory/graph.rl`. Those documents have no personal
  * binding: the user never subscribed, the department published. The runtime
  * therefore reads the shared graph directly and treats each node as advisory
  * department/global context.

@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { loadGraph, validateGraph } from '../src/graphModel.ts'
+import { loadGraph, validateGraph, type GraphManifest } from '../src/graphModel.ts'
+import { exportGraphJson, writeManifest } from '../src/graphStore.ts'
 import {
   MemoryGraphWriter,
   MemoryGraphWriterError,
@@ -37,12 +38,14 @@ async function manifestAt(scopeRoot: string): Promise<Record<string, unknown> & 
   nodes: Array<{ id: string; path: string }>
   edges: Array<{ id: string; from: string; to: string; type: string }>
 }> {
-  return JSON.parse(await readFile(join(scopeRoot, '.graphs', PERSONAL_MEMORY_GRAPH_ID, 'graph.json'), 'utf8')) as never
+  const text = await exportGraphJson(join(scopeRoot, '.graphs', PERSONAL_MEMORY_GRAPH_ID))
+  if (text === undefined) throw new Error('the personal-memory store does not exist')
+  return JSON.parse(text) as never
 }
 
 async function seedAll(store: MemoryStore): Promise<void> {
   await store.upsertPreference({ type: 'preference', topic: '输出风格', value: '先给结论' })
-  await store.upsertPitfall({ type: 'pitfall', errorSignature: 'ECONNRESET', context: 'c', solution: 's' })
+  await store.upsertLesson({ type: 'lesson', errorSignature: 'ECONNRESET', context: 'c', solution: 's' })
   await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K', statement: 'S' })
   await store.appendLog({
     type: 'episodic',
@@ -89,24 +92,25 @@ describe('ensureGraph', () => {
 describe('registerPath', () => {
   it('adds one scope-relative node and stays idempotent', async () => {
     const { scopeRoot, store, writer } = await fixture()
-    await store.upsertPreference({ type: 'preference', topic: '输出风格', value: '先给结论' })
+    const written = await store.upsertPreference({ type: 'preference', topic: '输出风格', value: '先给结论' })
 
-    const first = await writer.registerPath('偏好.md')
+    // 纯 per-entry：注册的是 `preference/<id>.md` 节点，不再有汇总文件。
+    const first = await writer.registerPath(written.path)
     expect(first.changed).toBe(true)
     expect(first.nodeCount).toBe(1)
 
     const manifest = await manifestAt(scopeRoot)
     expect(manifest.nodes).toEqual([{
-      id: 'memory-个人记忆图谱-偏好',
-      path: '个人记忆图谱/偏好.md',
+      id: `memory-个人记忆图谱-${written.path.replace(/\.md$/u, '').replace(/\//gu, '-')}`,
+      path: `个人记忆图谱/${written.path}`,
     }])
     expect(manifest.version).toBe(2)
 
     const loaded = await loadGraph(scopeRoot, PERSONAL_MEMORY_GRAPH_ID)
     expect(validateGraph(loaded)).toEqual([])
-    expect(loaded.nodes[0]).toMatchObject({ path: '个人记忆图谱/偏好.md', missing: false })
+    expect(loaded.nodes[0]).toMatchObject({ path: `个人记忆图谱/${written.path}`, missing: false })
 
-    const again = await writer.registerPath('偏好.md')
+    const again = await writer.registerPath(written.path)
     expect(again).toMatchObject({ changed: false, nodeCount: 1 })
     expect((await manifestAt(scopeRoot)).version).toBe(2)
   })
@@ -161,14 +165,14 @@ describe('syncAll', () => {
     const manifest = await manifestAt(scopeRoot)
     const paths = manifest.nodes.map(node => node.path)
     expect(paths).toEqual([...paths].sort())
-    expect(paths).toEqual([
-      '个人记忆图谱/SOP/SOP-A.md',
-      '个人记忆图谱/SOP/SOP-B.md',
-      '个人记忆图谱/事实.md',
-      '个人记忆图谱/偏好.md',
-      '个人记忆图谱/记忆日志/2026-11-12.md',
-      '个人记忆图谱/踩坑.md',
-    ])
+    // per-entry 布局：三类去重记忆各一个 `preference|lesson|fact/<id>.md` 节点，
+    // 聚合视图不再入图；日文档与两份 SOP 仍是独立节点。
+    expect(paths).toContain('个人记忆图谱/SOP/SOP-A.md')
+    expect(paths).toContain('个人记忆图谱/SOP/SOP-B.md')
+    expect(paths).toContain('个人记忆图谱/记忆日志/2026-11-12.md')
+    expect(paths.filter(path => path.startsWith('个人记忆图谱/preference/'))).toHaveLength(1)
+    expect(paths.filter(path => path.startsWith('个人记忆图谱/lesson/'))).toHaveLength(1)
+    expect(paths.filter(path => path.startsWith('个人记忆图谱/fact/'))).toHaveLength(1)
     expect(new Set(manifest.nodes.map(node => node.id)).size).toBe(6)
     for (const path of paths) expect(path.startsWith('个人记忆图谱/')).toBe(true)
 
@@ -197,11 +201,10 @@ describe('syncAll', () => {
       to: sopNode!.id,
       type: 'derived_from',
     })
-    await writeFile(
-      join(scopeRoot, '.graphs', PERSONAL_MEMORY_GRAPH_ID, 'graph.json'),
-      `${JSON.stringify(manifest, null, 2)}\n`,
-      'utf8',
-    )
+    await writeManifest(join(scopeRoot, '.graphs', PERSONAL_MEMORY_GRAPH_ID), {
+      manifest: manifest as unknown as GraphManifest,
+      raw: manifest,
+    })
     expect(validateGraph(await loadGraph(scopeRoot, PERSONAL_MEMORY_GRAPH_ID))).toEqual([])
 
     await store.deleteSop('SOP-A')
@@ -224,7 +227,7 @@ describe('syncAll', () => {
     await store.writeSop({ type: 'sop', title: '新 SOP', trigger: 't', steps: ['s'] })
     await writer.syncAll()
     const after = await manifestAt(scopeRoot)
-    expect(after.nodes.find(node => node.path.endsWith('偏好.md'))?.id).toBe(preferenceId)
+    expect(after.nodes.find(node => node.path.startsWith('个人记忆图谱/preference/'))?.id).toBe(preferenceId)
     expect(after.version).toBe(before.version + 1)
   })
 })
@@ -232,10 +235,10 @@ describe('syncAll', () => {
 describe('removePath and custom layout', () => {
   it('removes one node by memory-relative path', async () => {
     const { scopeRoot, store, writer } = await fixture()
-    await store.upsertPreference({ type: 'preference', topic: 'T', value: 'V' })
-    await writer.registerPath('偏好.md')
+    const written = await store.upsertPreference({ type: 'preference', topic: 'T', value: 'V' })
+    await writer.registerPath(written.path)
 
-    const result = await writer.removePath('偏好.md')
+    const result = await writer.removePath(written.path)
 
     expect(result).toMatchObject({ changed: true, nodeCount: 0 })
     expect((await manifestAt(scopeRoot)).nodes).toEqual([])
@@ -250,7 +253,7 @@ describe('removePath and custom layout', () => {
 
     expect(result.nodeCount).toBe(1)
     const manifest = await manifestAt(scopeRoot)
-    expect(manifest.nodes[0]?.path).toBe('记忆/个人/偏好.md')
+    expect(manifest.nodes[0]?.path.startsWith('记忆/个人/preference/')).toBe(true)
     expect(validateGraph(await loadGraph(scopeRoot, PERSONAL_MEMORY_GRAPH_ID))).toEqual([])
   })
 })

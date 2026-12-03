@@ -70,6 +70,7 @@ import { KnowledgeMenuBrand, sectionGlyph } from './MenuGlyphs.tsx'
 import { KnowledgeAudit } from './KnowledgeAudit.tsx'
 import { KnowledgeSettings } from './KnowledgeSettings.tsx'
 import { KnowledgeMemory, type MemoryEntryView } from './KnowledgeMemory.tsx'
+import { createSessionLauncher, type SessionLauncherContext } from './sessionLauncher.ts'
 import { KnowledgeSearch, useKnowledgeSearch } from './KnowledgeSearch.tsx'
 import { KB_DRAG_MIME, KnowledgeListing } from './KnowledgeListing.tsx'
 import { KnowledgeProgressPopover } from './KnowledgeProgressPopover.tsx'
@@ -1482,8 +1483,8 @@ export function KnowledgePanel(props: KnowledgePanelProps) {
                       carries the same number of 28px buttons.
 
                       The old view-mode switcher also lived here; the reader does not switch
-                      views, so it is gone. `useViewMode` is still read (see below) so a
-                      preference already stored keeps applying. */}
+                      views, so it is gone. This build fixes the view to the explorer
+                      (the `viewMode` constant below); no stored preference is read. */}
                   <Menu
                     open={sortMenuOpen}
                     anchor={(
@@ -1979,6 +1980,10 @@ export function KnowledgePanel(props: KnowledgePanelProps) {
               <KnowledgeMemory
                 t={t}
                 {...(props.locale === undefined ? {} : { locale: props.locale })}
+                // The quick-config button opens a guiding conversation through the
+                // same session plumbing the workflow plaza uses; a context without
+                // the services reports the refusal on click instead of hiding the button.
+                quickConfig={createSessionLauncher(props.ctx as SessionLauncherContext | undefined)}
                 onOpenSource={(entry: MemoryEntryView) => {
                   const sessionId = entry.source?.sessionId ?? entry.sourceRefs?.[0]?.sessionId
                   if (sessionId === undefined || sessionId === '') return

@@ -159,7 +159,7 @@ export interface KnowledgeGraphNode {
   /**
    * True for the synthesized overview (`总图`).
    *
-   * A computed graph has no `.graphs/<id>/graph.json`: the Host builds it at read
+   * A computed graph has no `.graphs/<id>` manifest store: the Host builds it at read
    * time from the graphs the caller may read. It is excluded from every recursive
    * aggregation so the overview never contains itself.
    */
