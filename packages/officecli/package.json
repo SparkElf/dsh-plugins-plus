@@ -100,6 +100,7 @@
     "@deepseek-ai/dsh-host-webserver": ">=0.1.7-rc.2",
     "@types/react": "^18.3.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "jsdom": "^25.0.0"
   }
 }
