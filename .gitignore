@@ -4,6 +4,9 @@ test-results/
 playwright-report/
 .secrets/
 
+# Local acceptance evidence (ego-browser screenshots); never commit.
+docs/evidence/.local/
+
 # Composed output; never commit. Sources are .env.base and .secrets/env.
 .env
 

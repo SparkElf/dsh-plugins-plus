@@ -12,6 +12,7 @@ import {
 } from './style-packs.js'
 import { bundledSkillText, createSkillProviders } from './skills.js'
 import { startOfficeKitBridge } from './office-kit-bridge.js'
+import { installDataReportPreference, type ReportHostContext } from './report-routes.js'
 
 const require = createRequire(import.meta.url)
 const officecli = require('@officecli/officecli') as { binaryPath(): string }
@@ -210,6 +211,10 @@ export function apply(ctx: Context): void {
   // A bare test context has no lifecycle; only a real Host owns the bridge's listener.
   if (typeof ctx.effect === 'function') startOfficeKitBridge(ctx)
   for (const provider of createSkillProviders()) ctx.skills.registerProvider(() => provider)
+  // The HTML data-report preference: settings routes plus the prompt section that
+  // tells the model to ask (default) or attach. Optional neighbours are guarded
+  // inside, so a bare or headless context keeps the tool/skill half working.
+  installDataReportPreference(ctx as unknown as ReportHostContext)
 
   ctx.tools.register(defineTool({
     name: 'officecli',
