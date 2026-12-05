@@ -8494,11 +8494,6 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
       try {
         const settings = await memorySettings.read(LOCAL_USER_ID)
         if (!settings.memoryEnabled) return
-        // Bound the guardian's subagent tree at the user's configured concurrency.
-        // Applied on every setup attempt so a retry (or a fresh mount) re-reads the
-        // latest setting; the subagents service is resolved optionally and only set
-        // once it is ready.
-        applyGuardianSubagentLimit(ctx.get('subagents'), settings.guardianMaxSubagents)
         const schedule = ctx.get('schedule') as GuardianScheduleFace | undefined
         const registry = getGuardianWorkspaceRegistry()
         if (schedule === undefined || registry === undefined) {
@@ -8529,6 +8524,10 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
           sessionId = entry.target.sessionId
           sessionExists = false
         }
+        // Bound only the guardian's own subagent tree at the user's configured
+        // concurrency; ordinary sessions keep the host default. Applied on every
+        // setup attempt so a retry (or a fresh mount) re-reads the latest setting.
+        applyGuardianSubagentLimit(ctx.get('subagents'), sessionId, settings.guardianMaxSubagents)
         // Point the guardian identity at the schedule's reused session so the
         // idle/compaction/self-heal triggers deliver to it instead of forking.
         const store = new GuardianSessionStore(memoryUsersRoot)
