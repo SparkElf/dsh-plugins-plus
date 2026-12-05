@@ -449,9 +449,10 @@ describe('host plugin', () => {
     apply(ctx as never, CONFIG)
     const memory = promptSections.find(section => section.name === 'knowledge-base:memory')
     expect(memory).toBeDefined()
-    expect(memory!.text).toContain('Before searching memory, look at your earlier memory_search calls in this conversation.')
+    expect(memory!.text).toContain('At the start of every new session or new task, and whenever you hit an error or difficulty, first call memory_search to recall relevant memory')
     expect(memory!.text).toContain('reuse them')
-    expect(memory!.text).toContain('Personal memory types: lesson/preference/fact/episodic/sop; details in the memory skill.')
+    // Type details live in the memory skill, not in the injected paragraph.
+    expect(memory!.text).not.toContain('Personal memory types')
     // The retired sections never come back.
     expect(promptSections.some(section => section.name === 'knowledge-base:mandatory-rules')).toBe(false)
     expect(promptSections.some(section => section.name === 'knowledge-base:memory-graph')).toBe(false)
@@ -4710,7 +4711,7 @@ describe('the audit page is the one entry point for review and trail', () => {
     expect(panel).toContain("if (selection.kind === 'audit') return t('menu.audit')")
     const glyphs = await readClient('MenuGlyphs.tsx')
     expect(glyphs).toContain("'home' | 'permissions' | 'indexing' | 'trash' | 'audit' | 'settings'")
-    expect(glyphs).toMatch(/if \(kind === 'audit'\) return <IconChecklistOutlineRegular/u)
+    expect(glyphs).toMatch(/if \(kind === 'audit'\) return <ListChecks/u)
   })
 })
 
