@@ -58,6 +58,9 @@ describe('phone PWA install surface', () => {
     expect(PWA_HEAD).toContain('rel="manifest" href="/bridge/manifest.webmanifest"')
     expect(PWA_HEAD).toContain('rel="apple-touch-icon"')
     expect(PWA_HEAD).toContain('/bridge/pwa-install.js')
-    expect(CLIENT_SOURCE).toContain("register('/bridge/sw.js', { scope: '/bridge/'")
+    expect(CLIENT_SOURCE).toContain("register('/sw.js', { scope: '/'")
+    // SW scope '/' is an ancestor of the manifest start_url '/bridge/', so install
+    // criteria hold while '/' navigations stay relay-forwarded (not Sub2API).
+    expect(CLIENT_SOURCE).toContain("location.assign('/')")
   })
 })

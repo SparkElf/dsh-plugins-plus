@@ -528,7 +528,7 @@ export const CLIENT_SOURCE = `/* DSH mobile bridge client bootstrap: login, pair
 
   function registerSw(pair) {
     if (!('serviceWorker' in navigator)) return Promise.reject(new Error('serviceWorkerUnsupported'))
-    return navigator.serviceWorker.register('/bridge/sw.js', { scope: '/bridge/', updateViaCache: 'none' })
+    return navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' })
       .then(activateLatestWorker)
       .then(function () { return navigator.serviceWorker.ready })
       .then(function (registration) { return persistPair(registration, pair) })
