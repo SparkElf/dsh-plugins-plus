@@ -4,8 +4,12 @@
  *
  * The route is the only writer of the preference file; after a successful write
  * the prompt section is re-registered so the next assembled session prompt carries
- * the new behavior. The section is registered even without a web server (a
- * headless Host still assembles prompts); the routes need one.
+ * the new behavior. Both neighbours are optional and reached through cordis
+ * `ctx.inject`, which waits for the service without requiring a static inject
+ * declaration: a Host without a web server still gets the prompt section, and a
+ * Host without either still loads the tool/skill half. Reading `ctx.systemPrompt`
+ * or `ctx.webServer` directly would throw on the cordis proxy for any service not
+ * in the plugin's static inject list.
  *
  * @module @sparkelf/dsh-officecli/report-routes
  */
@@ -23,22 +27,34 @@ import {
   reportPromptText,
 } from './report-prompt.js'
 
-/** The optional Host neighbours this wiring consumes, declared structurally. */
+/** Prompt assembly registry, as far as this plugin uses it. */
+interface PromptRegistry {
+  section: (section: { name: string; order: number; text: string }) => () => void
+}
+
+/** Same-origin route registry, as far as this plugin uses it. */
+interface RouteRegistry {
+  register: (route: {
+    kind: 'prefix'
+    path: string
+    handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>
+  }) => () => void
+}
+
+/** The scoped context one `ctx.inject` callback receives. */
+export interface ReportScopedContext {
+  /** Effect lifecycle owned by the inject fiber. */
+  readonly effect: (run: () => () => void, label?: string) => void
+  /** Present in the systemPrompt inject callback. */
+  readonly systemPrompt?: PromptRegistry
+  /** Present in the webServer inject callback. */
+  readonly webServer?: RouteRegistry
+}
+
+/** The Host surface this wiring consumes, declared structurally. */
 export interface ReportHostContext {
-  /** Same-origin route registry; absent on a headless Host. */
-  readonly webServer?: {
-    register: (route: {
-      kind: 'prefix'
-      path: string
-      handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>
-    }) => () => void
-  }
-  /** Prompt assembly registry; absent on an older Host. */
-  readonly systemPrompt?: {
-    section: (section: { name: string; order: number; text: string }) => () => void
-  }
-  /** Effect lifecycle; a bare test context has none. */
-  readonly effect?: (run: () => () => void, label?: string) => void
+  /** Cordis dynamic injection; a bare test context has none. */
+  readonly inject?: (deps: readonly string[], run: (scoped: ReportScopedContext) => void) => void
   /** Diagnostic sink. */
   readonly logger?: { warn: (...args: unknown[]) => void }
 }
@@ -92,67 +108,74 @@ function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>
 /**
  * Mount the preference routes and the prompt section on a Host context.
  *
- * Every registration is an effect; a context without the effect lifecycle (a
- * bare unit-test double) mounts nothing. Missing optional neighbours are skipped
- * individually so the tool/skill half keeps working on a partial Host.
+ * Each neighbour mounts through its own `ctx.inject` fiber, so a missing service
+ * skips only its own surface and a service reload re-runs the callback with
+ * disposal of the previous registration. A context without the inject method (a
+ * bare unit-test double) mounts nothing.
  * @param ctx - the plugin context, read structurally.
  * @param path - preference file override, injectable for tests.
  */
 export function installDataReportPreference(ctx: ReportHostContext, path = reportSettingsPath()): void {
-  if (typeof ctx.effect !== 'function') return
+  if (typeof ctx.inject !== 'function') return
   let current: ReportSettingsView = readReportSettingsSync(path)
 
+  let promptRegistry: PromptRegistry | undefined
   let disposePrompt: (() => void) | undefined
   const syncPrompt = (): void => {
-    if (ctx.systemPrompt === undefined) return
+    if (promptRegistry === undefined) return
     disposePrompt?.()
-    disposePrompt = ctx.systemPrompt.section({
+    disposePrompt = promptRegistry.section({
       name: REPORT_PROMPT_SECTION_NAME,
       order: REPORT_PROMPT_SECTION_ORDER,
       text: reportPromptText(current.htmlDashboardReport),
     })
   }
 
-  if (ctx.systemPrompt !== undefined) {
+  ctx.inject(['systemPrompt'], (scoped) => {
+    if (scoped.systemPrompt === undefined) return
+    promptRegistry = scoped.systemPrompt
     syncPrompt()
-    ctx.effect(() => () => {
+    scoped.effect(() => () => {
       disposePrompt?.()
       disposePrompt = undefined
+      promptRegistry = undefined
     }, 'officecli: data-report prompt section')
-  }
+  })
 
-  if (ctx.webServer === undefined) return
-  const webServer = ctx.webServer
-  ctx.effect(() => webServer.register({
-    kind: 'prefix',
-    path: OFFICECLI_API_PREFIX,
-    handler: async (request, response) => {
-      const method = new URL(request.url ?? '/', 'http://dsh.internal').pathname
-        .slice(`${OFFICECLI_API_PREFIX}/`.length)
-      try {
-        if (method === OFFICECLI_API.reportSettingsGet) {
-          if (request.method !== 'GET') { writeJson(response, 405, { error: 'use GET' }); return }
-          writeJson(response, 200, current)
-          return
-        }
-        if (method === OFFICECLI_API.reportSettingsSet) {
-          if (request.method !== 'POST') { writeJson(response, 405, { error: 'use POST' }); return }
-          const body = await readJsonBody(request)
-          if (typeof body?.htmlDashboardReport !== 'boolean') {
-            writeJson(response, 400, { error: 'htmlDashboardReport must be a boolean' })
+  ctx.inject(['webServer'], (scoped) => {
+    if (scoped.webServer === undefined) return
+    const webServer = scoped.webServer
+    scoped.effect(() => webServer.register({
+      kind: 'prefix',
+      path: OFFICECLI_API_PREFIX,
+      handler: async (request, response) => {
+        const method = new URL(request.url ?? '/', 'http://dsh.internal').pathname
+          .slice(`${OFFICECLI_API_PREFIX}/`.length)
+        try {
+          if (method === OFFICECLI_API.reportSettingsGet) {
+            if (request.method !== 'GET') { writeJson(response, 405, { error: 'use GET' }); return }
+            writeJson(response, 200, current)
             return
           }
-          current = writeReportSettingsSync({ htmlDashboardReport: body.htmlDashboardReport }, path)
-          syncPrompt()
-          writeJson(response, 200, current)
-          return
+          if (method === OFFICECLI_API.reportSettingsSet) {
+            if (request.method !== 'POST') { writeJson(response, 405, { error: 'use POST' }); return }
+            const body = await readJsonBody(request)
+            if (typeof body?.htmlDashboardReport !== 'boolean') {
+              writeJson(response, 400, { error: 'htmlDashboardReport must be a boolean' })
+              return
+            }
+            current = writeReportSettingsSync({ htmlDashboardReport: body.htmlDashboardReport }, path)
+            syncPrompt()
+            writeJson(response, 200, current)
+            return
+          }
+          writeJson(response, 404, { error: `unknown officecli method: ${method}` })
+        } catch (error) {
+          ctx.logger?.warn?.('officecli: report settings route failed')
+          ctx.logger?.warn?.(error)
+          writeJson(response, 500, { error: error instanceof Error ? error.message : String(error) })
         }
-        writeJson(response, 404, { error: `unknown officecli method: ${method}` })
-      } catch (error) {
-        ctx.logger?.warn?.('officecli: report settings route failed')
-        ctx.logger?.warn?.(error)
-        writeJson(response, 500, { error: error instanceof Error ? error.message : String(error) })
-      }
-    },
-  }), 'officecli: report settings routes')
+      },
+    }), 'officecli: report settings routes')
+  })
 }

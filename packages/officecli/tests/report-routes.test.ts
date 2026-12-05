@@ -30,25 +30,31 @@ function fakeContext() {
   const sections: SectionRecord[] = []
   const routes: RouteRecord[] = []
   const disposers: (() => void)[] = []
-  const ctx: ReportHostContext = {
-    effect: (run) => { disposers.push(run()) },
-    systemPrompt: {
-      section: (section) => {
-        const record: SectionRecord = { ...section, disposed: false }
-        sections.push(record)
-        return () => { record.disposed = true }
-      },
+  const effect = (run: () => () => void) => { disposers.push(run()) }
+  const systemPrompt = {
+    section: (section: { name: string; order: number; text: string }) => {
+      const record: SectionRecord = { ...section, disposed: false }
+      sections.push(record)
+      return () => { record.disposed = true }
     },
-    webServer: {
-      register: (route) => {
-        const record: RouteRecord = { ...route, disposed: false }
-        routes.push(record)
-        return () => { record.disposed = true }
-      },
+  }
+  const webServer = {
+    register: (route: { kind: string; path: string; handler: (request: IncomingMessage, response: ServerResponse) => Promise<void> }) => {
+      const record: RouteRecord = { ...route, disposed: false }
+      routes.push(record)
+      return () => { record.disposed = true }
+    },
+  }
+  const services: Record<string, unknown> = { systemPrompt, webServer }
+  const ctx: ReportHostContext = {
+    // cordis inject: the callback runs only when every named service exists.
+    inject: (deps, run) => {
+      if (!deps.every(dep => services[dep] !== undefined)) return
+      run({ effect, systemPrompt, webServer })
     },
     logger: { warn: () => {} },
   }
-  return { ctx, sections, routes, disposers }
+  return { ctx, sections, routes, disposers, services }
 }
 
 /** One fake request carrying a method, url and optional JSON body. */
@@ -166,9 +172,9 @@ describe('data-report preference routes and prompt wiring', () => {
   })
 
   it('a headless Host without webServer still gets the prompt section; a bare context mounts nothing', () => {
-    const { ctx, sections, routes } = fakeContext()
-    const headless: ReportHostContext = { effect: ctx.effect, systemPrompt: ctx.systemPrompt }
-    installDataReportPreference(headless, file)
+    const { ctx, sections, routes, services } = fakeContext()
+    delete services.webServer
+    installDataReportPreference(ctx, file)
     expect(sections).toHaveLength(1)
     expect(routes).toHaveLength(0)
 
