@@ -38,6 +38,7 @@
 import { copyFile, mkdir, readFile, readdir, rmdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { stringifySimpleYaml, writeFileAtomic } from './memoryBindings.ts'
+import { MEMORY_MIGRATE_BACKUP_PREFIX } from './viewMetadata.ts'
 import {
   memoryEntryTitle,
   memorySourcesLines,
@@ -78,6 +79,11 @@ import {
 export const MEMORY_LOG_DIR = '记忆日志'
 /** Directory holding one SOP draft per file. */
 export const MEMORY_SOP_DIR = 'SOP'
+
+/** 一次迁移备份的相对目录名；知识树按该前缀整体排除（viewMetadata）。 */
+export function migrateBackupRel(stamp: string): string {
+  return `${MEMORY_MIGRATE_BACKUP_PREFIX}${stamp}`
+}
 /** LEGACY aggregate filename; no longer read or written. Migration backs it up and deletes it. */
 export const MEMORY_PREFERENCE_FILE = '偏好.md'
 /** LEGACY aggregate filename; no longer read or written. Migration backs it up and deletes it. */
@@ -1261,7 +1267,7 @@ export class MemoryStore {
   async migrateToPerEntry(): Promise<{ migrated: number; perType: Record<PerEntryMemoryType, number>; backupDir?: string }> {
     const perType: Record<PerEntryMemoryType, number> = { preference: 0, lesson: 0, fact: 0 }
     const stamp = this.now().replace(/[:.]/gu, '-')
-    const backupRel = `.migrate-backup-${stamp}`
+    const backupRel = migrateBackupRel(stamp)
     const backupDir = this.absolute(backupRel)
     const created: string[] = []
     const overwritten: string[] = []

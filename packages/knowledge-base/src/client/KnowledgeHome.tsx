@@ -123,6 +123,11 @@ export interface KnowledgeHomeProps {
    * surprise a colleague, so it is preferred over `global`.
    */
   callerId?: string
+  /**
+   * Personal edition: the destination tree prints only the caller's own content,
+   * flush at the top, and a create cannot escape the personal scope.
+   */
+  personalEdition?: boolean
   /** The caller's own department code, so the owner cell can name it instead of a slug. */
   departmentCode?: string
   /** The caller's own department name; the code stands in when this is absent. */
@@ -1009,6 +1014,7 @@ export function KnowledgeHome(props: KnowledgeHomeProps) {
         defaultPath={defaultDestination(undefined, props.callerId)}
         root={props.mountPoint}
         callerId={props.callerId}
+        personalEdition={props.personalEdition}
         sessionId={props.sessionId}
         locale={props.locale}
         bucketLabels={props.bucketLabels}

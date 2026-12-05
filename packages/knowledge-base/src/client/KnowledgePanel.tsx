@@ -18,11 +18,11 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Brain } from 'lucide-react'
 import {
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
-  IconLightOutlineRegular,
   IconPanelLeftOutlineRegular,
   IconPlusOutlineRegular,
   IconSearchOutlineRegular,
@@ -747,6 +747,15 @@ export function KnowledgePanel(props: KnowledgePanelProps) {
    */
   const callerId = state.kind === 'ready' ? state.status.caller?.userId : undefined
 
+  /**
+   * Personal edition: no DataOps backend is configured, so the tree belongs to one
+   * operator and prints only their personal content, flush at the top.
+   *
+   * `backendConfigured` is the Host's own answer (`isTeamDeployment`), not a client
+   * guess from the storage mode: a team deployment may also store locally.
+   */
+  const personalEdition = state.kind === 'ready' && state.config.backendConfigured === false
+
   const callerPath = useMemo((): { codes: readonly string[]; names: readonly string[] } | undefined => {
     const caller = state.kind === 'ready' ? state.status.caller : undefined
     const codes = caller?.departmentPathCodes
@@ -1343,7 +1352,7 @@ export function KnowledgePanel(props: KnowledgePanelProps) {
               >
                 <span className={styles.menuGlyph}>
                   {section.kind === 'memory'
-                    ? <IconLightOutlineRegular size={16} />
+                    ? <Brain size={16} strokeWidth={1.5} />
                     : sectionGlyph(section.kind)}
                 </span>
                 {!folded && <span className={styles.menuLabel}>{t(section.key)}</span>}
@@ -1683,6 +1692,8 @@ export function KnowledgePanel(props: KnowledgePanelProps) {
                     // (`personal/<uid>/<file>`). Without it every extraction of a personal
                     // document answered 404 "no such file" for a file that was right there.
                     callerId={callerId}
+                    // Personal edition: only the caller's own content, top-level.
+                    personalEdition={personalEdition}
                     // A manual extraction is the one case the progress panel cannot see
                     // coming: it polls only while it already knows about pending work.
                     onExtractionQueued={noteExtractionRequested}
@@ -1969,6 +1980,7 @@ export function KnowledgePanel(props: KnowledgePanelProps) {
                 // Where a create lands when the reader has not opened a directory:
                 // their own personal bucket rather than the shared one.
                 callerId={state.kind === 'ready' ? state.status.caller?.userId : undefined}
+                personalEdition={personalEdition}
                 departmentCode={state.kind === 'ready' ? state.status.caller?.departmentCode : undefined}
                 departmentName={state.kind === 'ready' ? state.status.caller?.departmentName : undefined}
                 // The one per-caller permission answer this client has: it decides

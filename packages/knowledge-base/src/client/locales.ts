@@ -405,7 +405,7 @@ export const en = {
   // The three buckets carry a name on disk (`global`, `department`, `personal`) because
   // that name is also a directory the deployment shares. What the reader sees is the
   // audience the folder is for, not that path segment.
-  bucketGlobal: 'Everyone',
+  bucketGlobal: 'Global',
   bucketDepartment: 'Department',
   bucketPersonal: 'Personal',
   'step.nfs-mount': 'Mount the storage export',

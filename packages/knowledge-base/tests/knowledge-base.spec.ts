@@ -2663,6 +2663,17 @@ describe('the two empty states are told apart', () => {
     }
   })
 
+  it('names the local operator as caller so the personal tree folds its owner segment', async () => {
+    const { ctx, routes, disposers } = fakeHost({})
+    try {
+      apply(ctx as never, { ...CONFIG, baseUrl: '' } as never)
+      const status = await callRoute(routes, 'status', {})
+      expect(status.caller).toEqual({ userId: 'local', label: '个人用户' })
+    } finally {
+      for (const dispose of disposers) dispose()
+    }
+  })
+
   it('ships a distinct sentence for each state', async () => {
     const locales = await readFile(new URL('../src/client/locales.ts', import.meta.url), 'utf8')
     // Two keys, and the pointer one is not the mount one.
@@ -6639,11 +6650,31 @@ describe('the tree never offers a state file as a document', () => {
     expect(names).toContain('.kb-favorites.json')
     expect(names).toContain('.pinned.json')
     expect(names).toContain('.kb-trash.json')
-    // The client filters with `**/<name>` patterns built from this same list.
+    // The client filters with one pattern list built from this same shared source,
+    // internal store directories included: a personal deployment browses the
+    // authoritative root, where those directories are real rows.
+    const metadata = await import('../src/viewMetadata.ts')
+    for (const name of names) {
+      expect(metadata.KNOWLEDGE_TREE_EXCLUDES).toContain(`**/${name}`)
+    }
+    for (const name of metadata.VIEW_INTERNAL_DIRS) {
+      expect(metadata.KNOWLEDGE_TREE_EXCLUDES).toContain(`**/${name}`)
+    }
     const tree = await readFile(new URL('../src/client/KnowledgeFileTree.tsx', import.meta.url), 'utf8')
-    expect(tree).toMatch(/VIEW_METADATA_FILENAMES/u)
+    expect(tree).toMatch(/KNOWLEDGE_TREE_EXCLUDES/u)
     // The old hand-maintained copy must not come back.
     expect(tree).not.toMatch(/const METADATA_NAMES = \[/u)
+  })
+
+  it('repaints the personal top level with the explorer\'s own indent formula', async () => {
+    // The display layer flattens the personal tree by repainting inline paddingLeft.
+    // The explorer owns the rhythm (`depth * 22 + 6`); if it ever changes, this
+    // assertion fails instead of the promoted rows silently misaligning.
+    const explorer = await readFile(new URL('../node_modules/dsh-better-sidebar/src/client/FileTree.tsx', import.meta.url), 'utf8')
+    expect(explorer).toMatch(/paddingLeft: depth \* 22 \+ 6/u)
+    const display = await readFile(new URL('../src/client/treeRowDisplay.ts', import.meta.url), 'utf8')
+    expect(display).toMatch(/const INDENT_STEP_PX = 22/u)
+    expect(display).toMatch(/const INDENT_BASE_PX = 6/u)
   })
 
   it('does not exclude a file nothing writes into a view', async () => {

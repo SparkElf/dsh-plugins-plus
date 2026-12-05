@@ -110,7 +110,7 @@ import { applySummaryWriteback, summarySnapshotPathFor } from './summaryWritebac
 import { createMemoryTools, createMemoryContextAlias, type MemoryToolHost } from './memoryTools.ts'
 import { ensurePersonalMemoryGraph } from './memoryGraphBootstrap.ts'
 import { MemoryStore } from './memoryStore.ts'
-import type { MemorySourcesLocale } from './memoryDisplay.ts'
+import { memoryEntryTitle, type MemorySourcesLocale } from './memoryDisplay.ts'
 import { SqliteMemoryMetaStore } from './memoryMetaStore.ts'
 import { MemorySettingsStore } from './memorySettings.ts'
 import { handleMemoryRoute } from './memoryRoutes.ts'
@@ -131,6 +131,7 @@ import {
 } from './guardianSession.ts'
 import { createMemoryGuardianTools, type MemoryGuardianToolHost } from './memoryGuardianTool.ts'
 import { installMemoryTriggers } from './memoryTriggers.ts'
+import { clusterMemoryScenes, sceneSpecFromCluster } from './memoryScenes.ts'
 import { createMemoryRecordTools, type MemoryRecordToolHost } from './memoryRecordTool.ts'
 import { createMemoryGovernanceTools, type MemoryGovernanceToolHost } from './memoryGovernanceTool.ts'
 import { ruleDimensions } from './memoryPolicy.ts'
@@ -4530,6 +4531,11 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
                   } catch {
                     localCaller = undefined
                   }
+                } else {
+                  // 个人版只有一个操作者：他就是 caller。缺了这条，树拿不到
+                  // callerId，属主段（personal/local）折不起来，个人行的写入
+                  // 也没有身份可还原。名字与 resolveWorkflowActor 的个人口径一致。
+                  localCaller = { userId: LOCAL_USER_ID, label: '个人用户' }
                 }
                 // The mount is still classified, not asserted: local storage says
                 // where the bytes live, not whether the pointer exists. A local
@@ -8140,6 +8146,8 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
     if (!isSafeUserId(userId)) throw new KnowledgeToolError('forbidden', 'unsafe caller id')
     return join(localConfig(config).actualRoot, 'personal', userId)
   }
+  const graphWriterFor = (userId: string): MemoryGraphWriter =>
+    new MemoryGraphWriter({ scopeRoot: personalScopeRootFor(userId) })
   // md 降噪后的元信息权威 seam：把记忆根相对路径映射到知识索引库 kb_memory_meta。
   // 注入后 MemoryStore 写零 frontmatter 干净 md + populate SQLite，读取面以 SQLite 为权威。
   const memoryMetaFor = (userId: string): SqliteMemoryMetaStore => new SqliteMemoryMetaStore({
@@ -8558,7 +8566,7 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
       ? false
       : guardianSessions.isGuardianSession(sessionId),
     storeFor: async userId => memoryStoreFor(userId),
-    graphWriterFor: userId => new MemoryGraphWriter({ scopeRoot: personalScopeRootFor(userId) }),
+    graphWriterFor,
     skillsRootFor: async () => memorySkillsRoot,
     isEnabled: async userId => memorySettings.isEnabled(userId),
     governanceIndexPath: knowledgeIndexPath(),
@@ -8642,6 +8650,22 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
       isEnabled: async userId => memorySettings.isEnabled(userId),
       idleMs: Math.max(1, config.memoryIdleMinutes ?? 30) * 60_000,
       log: message => host.logger?.warn?.('knowledge-base: ' + message),
+      // Dream builds the scene graph host-side after each guardian turn, so
+      // scenes exist even when the model skips the memory_scenes(sync) call.
+      onGuardianTurnEnd: async () => {
+        const userId = (await fetchCaller(host, config)).userId
+        const listed = await memoryStoreFor(userId).listEntries()
+        const clusters = clusterMemoryScenes(listed.map(entry => ({
+          id: entry.id,
+          type: entry.type,
+          path: entry.path,
+          title: memoryEntryTitle(entry),
+          sourceSession: entry.sourceSession,
+          entities: entry.entities,
+          tags: entry.tags,
+        })))
+        await graphWriterFor(userId).syncScenes(clusters.map(sceneSpecFromCluster))
+      },
     }), 'dsh-knowledge-base: memory guardian triggers')
   }
 
@@ -8657,11 +8681,11 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
     const disposeSection = promptRegistry.section({
       name: 'knowledge-base:memory',
       order: 5000,
-      text: 'Before searching memory, look at your earlier memory_search calls in this conversation. '
-        + 'If you already searched with similar keywords and those results are still in context, reuse them — '
-        + 'do not search again with the same or similar keywords. Only run a new search when the current task '
-        + 'needs keywords you have not searched yet. Personal memory types: lesson/preference/fact/episodic/sop; '
-        + 'details in the memory skill.',
+      text: 'At the start of every new session or new task, and whenever you hit an error or difficulty, '
+        + 'first call memory_search to recall relevant memory, unless this conversation already searched the same '
+        + 'keywords. For tasks that may involve user preferences, construct likely preference keywords and search; '
+        + 'for tasks that may involve past situations, construct likely scenario keywords and search. If earlier '
+        + 'memory_search results are still in context, reuse them instead of repeating the same or similar keywords.',
     })
     ctx.effect(() => disposeSection, 'dsh-knowledge-base: memory prompt section')
   }
