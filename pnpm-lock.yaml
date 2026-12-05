@@ -729,7 +729,7 @@ importers:
     dependencies:
       '@deepseek-ai/dsh-host-webserver':
         specifier: '>=0.1.7-rc.2'
-        version: 0.1.7-rc.2(@deepseek-ai/cordis@4.0.4)
+        version: 0.2.2-rc.2(@deepseek-ai/cordis@4.0.4)
       '@deepseek-ai/schemastery':
         specifier: ^3.18.2
         version: 3.18.4
@@ -738,7 +738,10 @@ importers:
         version: 1.5.0
       dsh-better-sidebar:
         specifier: npm:@sparkelf/dsh-better-sidebar@0.28.0-sparkelf.grid.17
-        version: '@sparkelf/dsh-better-sidebar@0.28.0-sparkelf.grid.17(a09f40a08660db355c8038ff50040d71)'
+        version: '@sparkelf/dsh-better-sidebar@0.28.0-sparkelf.grid.17(6eb019925b978a07c7d17eb6c3f5a3af)'
+      lucide-react:
+        specifier: ^1.87.0
+        version: 1.87.0(@types/react@18.3.31)(react@18.3.1)
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: 4.0.4
@@ -4075,6 +4078,15 @@ packages:
     resolution: {integrity: sha512-5J9ysMYUpYIg9RF2vJpy9SinEmSviFSe0GyPpCQ4L5QSkLAgeLXlTAOu2ZwWUU5m+0SBl6gUU1R1ZQB3aKypfA==}
     engines: {bun: '>=1.0.0', deno: '>=1.30.0', node: '>=8.0.0'}
 
+  lucide-react@1.87.0:
+    resolution: {integrity: sha512-SknCZh7z3kMrElgPqccejETuS8GQwm69UoISu9XyeyXZIXdVUmrBukvbfAsy81JwrrojoiyZmnYRo/uzABIpFw==}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
   lz-string@1.5.0:
     resolution: {integrity: sha512-h5bgJWpxJNswbU7qCrV0tIKQCaS3blPDrqKWx+QxzuzL1zGUzij9XCWLrSLsJPu5t+eWA/ycetzYAO5IOMcWAQ==}
     hasBin: true
@@ -6505,7 +6517,7 @@ snapshots:
 
   '@socket.io/component-emitter@3.1.2': {}
 
-  '@sparkelf/dsh-better-sidebar@0.28.0-sparkelf.grid.17(a09f40a08660db355c8038ff50040d71)':
+  '@sparkelf/dsh-better-sidebar@0.28.0-sparkelf.grid.17(6eb019925b978a07c7d17eb6c3f5a3af)':
     dependencies:
       '@codemirror/commands': 6.11.1
       '@codemirror/lang-cpp': 6.0.3
@@ -6535,7 +6547,7 @@ snapshots:
       '@deepseek-ai/dsh-client-ui-primitives': 0.2.1-rc.2(@deepseek-ai/cordis@4.0.4)
       '@deepseek-ai/dsh-client-ui-settings': 0.2.1-rc.2(@deepseek-ai/cordis@4.0.4)
       '@deepseek-ai/dsh-client-ui-slots': 0.2.1-rc.2(@deepseek-ai/cordis@4.0.4)
-      '@deepseek-ai/dsh-host-webserver': 0.1.7-rc.2(@deepseek-ai/cordis@4.0.4)
+      '@deepseek-ai/dsh-host-webserver': 0.2.2-rc.2(@deepseek-ai/cordis@4.0.4)
       '@deepseek-ai/dsh-llm': 0.1.7-rc.2(@deepseek-ai/cordis@4.0.4)
       '@deepseek-ai/dsh-session': 0.1.7-rc.2(@deepseek-ai/cordis@4.0.4)(@deepseek-ai/dsh-scope@0.1.7-rc.2(@deepseek-ai/cordis@4.0.4)(@deepseek-ai/dsh-invariants@0.1.7-rc.2(@deepseek-ai/cordis@4.0.4)))
       '@deepseek-ai/dsh-settings': 0.1.7-rc.2(e27f754382d4b039489286535994df68)
@@ -7964,6 +7976,12 @@ snapshots:
   lru-cache@10.4.3: {}
 
   lru.min@1.1.5: {}
+
+  lucide-react@1.87.0(@types/react@18.3.31)(react@18.3.1):
+    dependencies:
+      react: 18.3.1
+    optionalDependencies:
+      '@types/react': 18.3.31
 
   lz-string@1.5.0: {}
 
