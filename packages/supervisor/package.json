@@ -1,6 +1,6 @@
 {
   "name": "@sparkelf/dsh-plugin-supervisor",
-  "version": "0.1.18",
+  "version": "0.1.20",
   "packageManager": "pnpm@11.7.0",
   "description": "Out-of-process Plus runtime Supervisor with controlled Session recovery",
   "type": "module",
