@@ -111,6 +111,9 @@ for (const packageRoot of packageRoots) {
   if (!existsSync(skillsRoot)) continue
   for (const entry of readdirSync(skillsRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isDirectory()) continue
+    // `_shared/` is a cross-skill resource layer, not a skill: it holds documents
+    // the carriers route to and never carries a SKILL.md of its own.
+    if (entry.name.startsWith('_')) continue
     const directory = join(skillsRoot, entry.name)
     const file = join(directory, 'SKILL.md')
     if (!statSync(directory).isDirectory() || !existsSync(file)) {
