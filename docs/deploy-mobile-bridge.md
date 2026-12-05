@@ -62,3 +62,5 @@ dsh plugin --profile web add @sparkelf/dsh-mobile-bridge@0.2.11
 ## Authentication
 
 Email verification-code login is available when SMTP is configured. Setting `WECHAT_APP_ID` and `WECHAT_APP_SECRET` also enables WeChat URL Scheme login; external-provider verification creates or resumes the stable bridge identity while email login remains available.
+
+From plugin 0.2.21 the desktop also vouches for relayed tunnel requests at the Host credential registry (`connection.authentication`): a per-activation marker header (`x-dsh-mobile-bridge-relay`), attached only to loopback requests the plugin itself issues after E2EE decryption, admits them as an owner Peer. The phone can never hold a browser cookie for the loopback authority, so without this vouching an authenticated Host build answers every relayed page and mux upgrade with the "Connect to this Host" login shell. Revocation still terminates at the relay socket close and the desktop's local socket close; the marker never leaves the desktop process. The relay server stays a blind forwarder and needs no change for this (server 0.2.11 unchanged).
