@@ -1,6 +1,6 @@
 {
   "name": "@sparkelf/dsh-mobile-bridge-server",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "type": "module",
   "description": "Multi-user bridge server connecting mobile browsers to local DeepSeek Harness instances through outbound tunnels.",
   "license": "MIT",
@@ -21,7 +21,11 @@
     "QR_SCANNER_LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "ZXING_CPP_LICENSE",
-    "ZXING_WASM_LICENSE"
+    "ZXING_WASM_LICENSE",
+    "src/assets/icon-192.png",
+    "src/assets/icon-512.png",
+    "src/assets/icon-maskable-512.png",
+    "src/pwa.spec.ts"
   ],
   "dependencies": {
     "nodemailer": "9.0.5",

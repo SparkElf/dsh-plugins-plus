@@ -26,6 +26,57 @@ async function decryptJSON(key, blob) {
 }
 `
 
+/** PWA head fragments injected into every relayed HTML document. */
+export const PWA_HEAD = '<link rel="manifest" href="/bridge/manifest.webmanifest"><meta name="theme-color" content="#0d1015"><link rel="apple-touch-icon" href="/bridge/icon-192.png"><script src="/bridge/pwa-install.js"></script>'
+
+/** Web app manifest for the phone companion; scope stays under /bridge/. */
+export const PWA_MANIFEST = JSON.stringify({
+  name: 'DeepSeek Harness',
+  short_name: 'DSH',
+  start_url: '/bridge/',
+  scope: '/bridge/',
+  display: 'standalone',
+  background_color: '#0d1015',
+  theme_color: '#0d1015',
+  icons: [
+    { src: '/bridge/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: '/bridge/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+    { src: '/bridge/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+  ],
+})
+
+/** One-tap install guide: captures beforeinstallprompt; iOS gets a share-sheet hint once. */
+export const PWA_INSTALL_SOURCE = `/* DSH mobile bridge PWA install guide. */
+(function () {
+  if (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone) return
+  var deferred = null
+  var btn = null
+  function ensureBtn() {
+    if (btn) return btn
+    btn = document.createElement('button')
+    btn.textContent = '安装到主屏幕'
+    btn.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:99999;height:44px;padding:0 22px;border:0;border-radius:22px;background:#405de6;color:#fff;font:600 14px system-ui,sans-serif;box-shadow:0 6px 24px rgba(64,93,230,.4)'
+    btn.onclick = function () {
+      if (deferred) { deferred.prompt(); deferred.userChoice.then(function () { deferred = null; if (btn) { btn.remove(); btn = null } }) }
+      else showIos()
+    }
+    document.body.appendChild(btn)
+    return btn
+  }
+  function showIos() {
+    var ov = document.createElement('div')
+    ov.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(13,16,21,.92);color:#f4f7fb;display:grid;place-items:center;font:14px/1.7 system-ui,sans-serif;text-align:center;padding:24px'
+    ov.innerHTML = '<div><p style="font-size:16px;font-weight:650">添加到主屏幕</p><p>点 Safari 底部「分享」按钮，<br>选择「添加到主屏幕」，即可像 App 一样打开。</p><button style="margin-top:18px;height:40px;padding:0 20px;border:0;border-radius:20px;background:#405de6;color:#fff">知道了</button></div>'
+    ov.querySelector('button').onclick = function () { ov.remove(); localStorage.setItem('dsh-bridge-pwa-ios-hint', '1') }
+    document.body.appendChild(ov)
+  }
+  window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferred = e; ensureBtn() })
+  window.addEventListener('appinstalled', function () { if (btn) { btn.remove(); btn = null } deferred = null })
+  var ios = /iphone|ipad|ipod/i.test(navigator.userAgent) && /safari/i.test(navigator.userAgent)
+  if (ios && !localStorage.getItem('dsh-bridge-pwa-ios-hint')) setTimeout(function () { ensureBtn(); showIos() }, 2500)
+})()
+`
+
 export const SW_SOURCE = `/* DSH mobile bridge service worker: blind-server E2EE client. */
 ${CRYPTO_JS}
 let pairValue = null
@@ -161,7 +212,8 @@ function wsReady() {
         }
         if ((full.headers?.['content-type'] ?? '').includes('text/html')) {
           let html = new TextDecoder().decode(body)
-          if (!html.includes('/bridge/socket-client.js')) html = html.replace('</head>', '<script src="/bridge/socket-client.js"></script></head>')
+          if (!html.includes('/bridge/socket-client.js')) html = html.replace('</head>', PWA_HEAD + '<script src="/bridge/socket-client.js"></script></head>')
+          else if (!html.includes('/bridge/manifest.webmanifest')) html = html.replace('</head>', PWA_HEAD + '</head>')
           body = new TextEncoder().encode(html)
         }
         pending.delete(frame.id)
@@ -476,7 +528,7 @@ export const CLIENT_SOURCE = `/* DSH mobile bridge client bootstrap: login, pair
 
   function registerSw(pair) {
     if (!('serviceWorker' in navigator)) return Promise.reject(new Error('serviceWorkerUnsupported'))
-    return navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' })
+    return navigator.serviceWorker.register('/bridge/sw.js', { scope: '/bridge/', updateViaCache: 'none' })
       .then(activateLatestWorker)
       .then(function () { return navigator.serviceWorker.ready })
       .then(function (registration) { return persistPair(registration, pair) })
