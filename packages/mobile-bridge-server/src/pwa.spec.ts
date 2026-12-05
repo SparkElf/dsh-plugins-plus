@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createBridgeServer } from './server.ts'
 import { UserStore } from './store.ts'
-import { CLIENT_SOURCE, PWA_HEAD } from './phone.ts'
+import { CLIENT_SOURCE, PWA_HEAD, SW_SOURCE } from './phone.ts'
+import { Script } from 'node:vm'
 
 const open: Array<{ close: () => void }> = []
 afterEach(() => { for (const entry of open.splice(0)) entry.close() })
@@ -62,5 +63,13 @@ describe('phone PWA install surface', () => {
     // SW scope '/' is an ancestor of the manifest start_url '/bridge/', so install
     // criteria hold while '/' navigations stay relay-forwarded (not Sub2API).
     expect(CLIENT_SOURCE).toContain("location.assign('/')")
+  })
+
+  it('SW source interpolates PWA_HEAD (no bare module identifier) and parses', () => {
+    // The head-inject lives inside the SW template; a bare PWA_HEAD there is a
+    // ReferenceError at SW runtime that kills every relayed HTML navigation.
+    expect(SW_SOURCE).not.toMatch(/\bPWA_HEAD\b/)
+    expect(SW_SOURCE).toContain('rel="manifest" href="/bridge/manifest.webmanifest"')
+    expect(() => new Script(SW_SOURCE)).not.toThrow()
   })
 })
