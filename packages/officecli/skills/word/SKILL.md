@@ -16,6 +16,7 @@ description: "Use this skill any time a .docx file is involved -- as input, outp
 | 可填写表单：内容控件 SDT、复选框、MERGEFIELD 邮件合并、文档保护 | [references/word-form.md](references/word-form.md) |
 | 月度进度报告：零散素材（git 提交/周报/工单/口述）转写公文风月报 | [references/monthly-progress-report.md](references/monthly-progress-report.md) |
 | 15 法定文种正文骨架与内容 profile | [references/document-types.md](references/document-types.md) |
+| 渲染预览/版式自检/PDF 出图（document_render 常驻，触发词：渲染、预览、render、preview、PDF 出图、字体回退、溢出） | [references/render-preview.md](references/render-preview.md) |
 | CLI 契约/三层转义/open-save 纪律 | [../_shared/officecli-cli.md](../_shared/officecli-cli.md) |
 | 中文字体/公文铁律（GB/T 9704 全表） | [../_shared/chinese-typography.md](../_shared/chinese-typography.md) |
 | 结构校验共同循环/问题归因 | [../_shared/validation-gate.md](../_shared/validation-gate.md) |
