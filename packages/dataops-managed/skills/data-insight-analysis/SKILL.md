@@ -15,8 +15,8 @@ description: 当用户需要基于数据进行深度分析、归因诊断、异�
 在执行分析前，先根据业务归属读取对应的索引文件，再按需加载 **1~2 个**具体的领域参考文件（严禁一次性加载无关领域）：
 
 - **横向通用职能域**（财务、供应链、人力、设备运维、IT/云成本、客服工单、工程项目、安全双碳、法务审计、市场投放）→ 先读 `references/functions/_index.md`
-- **纵向垂直行业域**（政法公检法、消费文旅餐饮酒店、能源石化交投制造资管、金融B2B医疗互联网）→ 先读 `references/industries/_index.md`
-- **复合场景组合**：如分析“中石化加油站便利店”，可同时加载 `industries/energy-infra/energy-petrochemical.md` + `industries/consumer-service/ecommerce-retail.md`；分析“交投高速隧道机电运维”，可同时加载 `functions/equipment-om.md` + `industries/energy-infra/transport-infra.md`。
+- **纵向垂直行业域**（6 大板块：民生科教文卫、政法与公共治理、能源基建与公用农业、制造医药与物流、消费与生活服务、金融通信与科技）→ 先读 `references/industries/_index.md`
+- **复合场景组合**：如分析“中石化加油站便利店”，可同时加载 `industries/energy-infra-agri/energy-petrochemical.md` + `industries/consumer-service/ecommerce-retail.md`；分析“交投高速隧道机电运维”，可同时加载 `functions/equipment-om.md` + `industries/energy-infra-agri/transport-infra.md`。
 
 ---
 
