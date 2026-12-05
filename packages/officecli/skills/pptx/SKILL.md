@@ -15,6 +15,7 @@ description: "Use this skill any time a .pptx file is involved -- as input, outp
 | 融资路演：seed/A/B/C 轮、Convertible/SAFE、战略融资叙事弧 | [references/pitch-deck.md](references/pitch-deck.md) |
 | Morph 平滑切换/Keynote 式连续动效：跨页共享视觉元素变换 | [references/morph-ppt.md](references/morph-ppt.md) |
 | Morph 52 风格视觉库（按 palette/mood 分组，含 hex 三联） | [references/morph-ppt/styles/INDEX.md](references/morph-ppt/styles/INDEX.md) |
+| 渲染预览/溢出自检（document_render 常驻，触发词：渲染、预览、render、preview、溢出、重叠、字体回退） | [references/render-preview.md](references/render-preview.md) |
 | CLI 契约/三层转义/open-save 纪律 | [../_shared/officecli-cli.md](../_shared/officecli-cli.md) |
 | 中文字体/万相品牌色板铁律 | [../_shared/chinese-typography.md](../_shared/chinese-typography.md) |
 | 结构校验共同循环/问题归因 | [../_shared/validation-gate.md](../_shared/validation-gate.md) |

@@ -13,6 +13,7 @@ description: "Use this skill any time a .xlsx file is involved -- as input, outp
 | 触发 | 加载 |
 |---|---|
 | 财务模型：三表联动、DCF/LBO、SaaS 单位经济、敏感性/情景、债务计划、融资预测 | [references/financial-model.md](references/financial-model.md) |
+| 公式重算/格式转换（document_recalculate、document_convert 常驻，触发词：重算、recalculate、转换、convert、旧版 xls、公式无值） | [references/recalculate-convert.md](references/recalculate-convert.md) |
 | CLI 契约/三层转义/open-save 纪律 | [../_shared/officecli-cli.md](../_shared/officecli-cli.md) |
 | 中文字体/万相品牌色板铁律 | [../_shared/chinese-typography.md](../_shared/chinese-typography.md) |
 | 结构校验共同循环/问题归因 | [../_shared/validation-gate.md](../_shared/validation-gate.md) |
