@@ -9,6 +9,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import type {} from '@deepseek-ai/dsh-client-ui-connector-account'
 import type SettingsForms from '@deepseek-ai/dsh-settings'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import { randomBytes } from 'node:crypto'
@@ -17,8 +18,10 @@ import { dirname, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import WebSocket from 'ws'
 import { base64ToBytes, bytesToBase64, decryptJSON, deriveKey, encryptJSON } from './crypto.ts'
+import { COPY, MobileBridgeAccount, NOTICES, present } from './account.ts'
 
 const DEFAULT_SERVER_URL = 'https://www.tokensfree.eu.cc'
+const PACKAGE_NAME = '@sparkelf/dsh-mobile-bridge'
 const DOM_DIAGNOSTICS_MARKER_HEADER = 'x-dsh-mobile-bridge-diagnostics'
 const DOM_DIAGNOSTICS_DEVICE_HEADER = 'x-dsh-mobile-bridge-device'
 const DOM_DIAGNOSTICS_MAX_BYTES = 128 * 1024
@@ -487,6 +490,7 @@ export function apply(ctx: Context, config: MobileBridgeConfig): void {
     domDiagnostics: new Map<string, MobileDomDiagnosticSnapshot>(),
   }
   const statusStreams = new Set<MobileResponse>()
+  const accountListeners = new Set<() => void>()
   const localSockets = new Map<string, WebSocket>()
   let disposed = false
   let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -511,6 +515,7 @@ export function apply(ctx: Context, config: MobileBridgeConfig): void {
   const emitStatus = (): void => {
     const event = 'data: ' + JSON.stringify(statusView()) + '\n\n'
     for (const stream of statusStreams) stream.write(event)
+    for (const listener of accountListeners) listener()
   }
 
   handleSettingsChange = (): void => {
@@ -826,6 +831,41 @@ export function apply(ctx: Context, config: MobileBridgeConfig): void {
     socket?.close()
     return statusView()
   }
+
+  // The official connector account registry shows the tunnel on the Plugins / Connectors pages and drives the
+  // same connect/disconnect actions the settings section uses; the relay stays the only transport.
+  ctx.inject(['connectorAccounts'], (scope) => {
+    const account = new MobileBridgeAccount({
+      read: () => ({
+        connected: state.connected,
+        connecting: connectionRequested && !state.connected
+          && (state.pairingRefreshing || state.socket !== undefined || retryTimer !== undefined),
+        serverUrl: current().serverUrl,
+        deviceCount: state.devices.length,
+        onlineCount: state.devices.filter(device => device.online).length,
+      }),
+      subscribe: (listener) => {
+        accountListeners.add(listener)
+        return () => { accountListeners.delete(listener) }
+      },
+      connect: () => { connectNow() },
+      disconnect: () => { disconnectNow() },
+    })
+    scope.effect(() => {
+      const withdraw = scope.connectorAccounts.register({
+        key: PACKAGE_NAME,
+        packageName: PACKAGE_NAME,
+        source: account,
+        operations: [
+          { kind: 'connect', notice: NOTICES.connected },
+          { kind: 'disconnect', notice: NOTICES.disconnected },
+        ],
+        copy: COPY,
+        present,
+      })
+      return () => { withdraw(); account.dispose() }
+    }, 'dsh-mobile-bridge: connector account')
+  })
 
   const headerValue = (req: MobileRequest, name: string): string => {
     const value = req.headers?.[name]
