@@ -9,6 +9,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react'
+import { tabUrl } from './tab-url.ts'
 
 /** The cockpit being shared. */
 export interface ShareTarget {
@@ -65,7 +66,7 @@ const usesText = (row: ShareRow): string => row.maxUses === null ? '已打开 ' 
 
 /** One management-API call; errors keep the host's own message. */
 const call = async (path: string, init?: RequestInit): Promise<Record<string, unknown>> => {
-  const response = await fetch(path, {
+  const response = await fetch(tabUrl(path), {
     ...init,
     headers: { accept: 'application/json', ...(init?.body === undefined ? {} : { 'content-type': 'application/json' }) },
   })

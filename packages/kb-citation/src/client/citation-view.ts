@@ -10,6 +10,16 @@ import { highlightDocxChunk, highlightPdfChunk, highlightPdfCitation } from './p
 import { markCitationTiming, recordCitationDebug } from './timing.ts'
 import { originalOfficePath, parseBoxes } from '../shared/citation.ts'
 
+/**
+ * 知识库路由按 document base 解析：门户把 DSH 挂在 per-tab 路径前缀
+ * /dsh/t/<token>/ 下，令牌随每个请求上送；根挂载时结果不变。
+ */
+const kbPath = (method: string): string => {
+  const base = new URL(document.baseURI)
+  const prefix = base.pathname.endsWith('/') ? base.pathname : `${base.pathname}/`
+  return `${prefix}knowledge-base/api/${method}`
+}
+
 /** Only text-like documents consume a line hint; PDF/scanned chunks never do. */
 export function isOfficeDocumentPath(path: string | undefined): boolean {
   return path !== undefined && /\.(docx|doc|xlsx|xls|pptx|ppt)$/i.test(path)
@@ -215,7 +225,7 @@ async function fetchChunkGroupsUncached(docId: string | undefined, chunkId: stri
   // key must stay a JSON string so `findChunkId` can look it up in `kb_chunks.chunk_key`.
   const numericChunk = /^\d+$/.test(chunkKey)
   try {
-    const response = await fetch('/knowledge-base/api/chunk', {
+    const response = await fetch(kbPath('chunk'), {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ docId: Number(docId), chunkId: numericChunk ? Number(chunkKey) : chunkKey }),
@@ -287,7 +297,7 @@ async function fetchChunkGroupsUncached(docId: string | undefined, chunkId: stri
 async function fetchResolveAt(path: string, line?: number): Promise<ChunkProvenance | undefined> {
   try {
     bumpResolveDiagnostic('resolveRequests')
-    const response = await fetch('/knowledge-base/api/resolve', {
+    const response = await fetch(kbPath('resolve'), {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ path: path.replace(/^\/workspace\/kb\//, '').replace(/^\/workspace\//, ''), ...(line === undefined ? {} : { line }) }),
@@ -401,7 +411,7 @@ async function fetchSourceText(path: string): Promise<string | undefined> {
 
 async function fetchSourceTextUncached(relative: string): Promise<string | undefined> {
   try {
-    const response = await fetch('/knowledge-base/api/read', {
+    const response = await fetch(kbPath('read'), {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ path: relative }),

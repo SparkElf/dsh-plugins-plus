@@ -10,6 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CockpitViewer } from './CockpitViewer.tsx'
+import { tabUrl } from './tab-url.ts'
 import { CockpitShareDialog, type ShareTarget } from './CockpitShareDialog.tsx'
 
 /** Minimal tab record Better Sidebar passes. */
@@ -445,14 +446,14 @@ export function CockpitTab({ tab, scope, insertArtifactReference }: CockpitTabPr
     setError(null)
     setTemplateError(null)
     setComponentError(null)
-    const fetchList = (url: string) => fetch(url, { headers: { accept: 'application/json' } })
+    const fetchList = (url: string) => fetch(tabUrl(url), { headers: { accept: 'application/json' } })
       .then(async (response) => {
         const payload = await response.json() as { items?: TemplateRow[]; error?: string }
         if (!response.ok) throw new Error(payload.error ?? 'HTTP ' + String(response.status))
         return readItems<TemplateRow>(payload)
       })
     const [appsResult, templatesResult, componentsResult] = await Promise.allSettled([
-      fetch('/dsh-artifact-app/apps?pageSize=50', { headers: { accept: 'application/json' } })
+      fetch(tabUrl('/dsh-artifact-app/apps?pageSize=50'), { headers: { accept: 'application/json' } })
         .then(async (response) => {
           const payload = await response.json() as { items?: AppRow[]; error?: string }
           if (!response.ok) throw new Error(payload.error ?? 'HTTP ' + String(response.status))
@@ -527,7 +528,7 @@ export function CockpitTab({ tab, scope, insertArtifactReference }: CockpitTabPr
   const [exportNotice, setExportNotice] = useState('')
 
   const fetchToken = async (): Promise<string> => {
-    const response = await fetch('/dsh-artifact-app/token', { headers: { accept: 'application/json' }, cache: 'no-store' })
+    const response = await fetch(tabUrl('/dsh-artifact-app/token'), { headers: { accept: 'application/json' }, cache: 'no-store' })
     const payload = await response.json() as { token?: string; error?: string }
     if (!response.ok || typeof payload.token !== 'string' || payload.token.trim() === '') {
       throw new Error(payload.error ?? '读取 DataOps 登录凭证失败')
@@ -541,7 +542,7 @@ export function CockpitTab({ tab, scope, insertArtifactReference }: CockpitTabPr
     setExportNotice('')
     try {
       const token = await fetchToken()
-      const url = '/dsh-artifact-app/gateway/api/artifact-apps/' + encodeURIComponent(selected.viewerId) + '/export?mode=' + mode
+      const url = tabUrl('/dsh-artifact-app/gateway/api/artifact-apps/' + encodeURIComponent(selected.viewerId) + '/export?mode=' + mode)
       const response = await fetch(url, { headers: { 'x-dataops-token': token } })
       if (!response.ok) throw new Error('导出失败（HTTP ' + String(response.status) + '）')
       const blob = await response.blob()

@@ -381,7 +381,10 @@ export function registerShareRoutes(deps: ShareRouteDeps): void {
     // the share token placeholder — the gateway serves data via the workspace credential.
     const dataToken = via === 'grant' ? jwt : token
     const gatewayBaseUrl = SHARE_VIEW_PATH + '/' + token + '/gateway/api/artifact-apps'
-    const renderPath = SHARE_VIEW_PATH + '/' + token + '/render'
+    // 相对路径：viewer 文档位于 <mount>/dsh-artifact-app/share/<token>，其目录是
+    // .../share/；相对 src 让 iframe 继承门户 per-tab 挂载前缀（/dsh/t/<token>/），
+    // 根绝对路径会在同源代理下丢失前缀与路由令牌。
+    const renderPath = token + '/render'
     const shellConfig = configJson({
       artifactId: record.cockpitId,
       token: dataToken,

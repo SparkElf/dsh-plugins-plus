@@ -51,7 +51,16 @@ interface TaskItem {
   capabilityId?: string
 }
 
-const ROUTE = '/dsh-task-bus/api'
+/**
+ * 工作区路由按 document base 解析：门户把 DSH 挂在 per-tab 路径前缀
+ * /dsh/t/<token>/ 下，令牌随每个请求上送；根挂载时结果不变。
+ * 调用时求值，路由令牌续期换前缀后立即生效。
+ */
+const tabPrefix = (): string => {
+  const base = new URL(document.baseURI)
+  return base.pathname.endsWith('/') ? base.pathname : `${base.pathname}/`
+}
+const route = (): string => tabPrefix() + 'dsh-task-bus/api'
 
 const TASK_BUS_MODAL_CLASS = 'task-bus-center-modal'
 const TASK_BUS_HISTORY_CLASS = 'task-bus-history-modal'
@@ -158,7 +167,7 @@ const relativeTime = (value: string) => {
 
 const fetchJson = async <T,>(path: string, options: { signal?: AbortSignal } = {}): Promise<T> => {
   const attempt = async () => {
-    const response = await fetch(ROUTE + path, { headers: { accept: 'application/json' }, signal: options.signal })
+    const response = await fetch(route() + path, { headers: { accept: 'application/json' }, signal: options.signal })
     // Read the body as text first: a 502 from the flow service may carry a JSON
     // error object, plain text, or an empty body, and `response.json()` turns the
     // last two into a parse error that hides the status from the caller.
@@ -564,7 +573,7 @@ const TaskDetail = ({ task, onBack }: { task: TaskItem; onBack: () => void }) =>
   const approvalTaskId = isApproval && typeof detail?.id === 'number' ? detail.id : null
   const attachmentHref = (attachment: TaskAttachmentRecord) => approvalTaskId === null
     ? null
-    : ROUTE + '/attachment?taskId=' + encodeURIComponent(String(approvalTaskId))
+    : route() + '/attachment?taskId=' + encodeURIComponent(String(approvalTaskId))
       + '&attachmentId=' + encodeURIComponent(attachment.id)
 
   return (
@@ -1205,7 +1214,7 @@ const TaskCenterButton = ({ openSession }: {
     setBusyId(task.id)
     setError(null)
     try {
-      await fetch(ROUTE + '/generic/' + encodeURIComponent(task.id.slice(5)) + '/transition', {
+      await fetch(route() + '/generic/' + encodeURIComponent(task.id.slice(5)) + '/transition', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ action }),
@@ -1227,7 +1236,7 @@ const TaskCenterButton = ({ openSession }: {
     setAiBusyId(task.id)
     setError(null)
     try {
-      const response = await fetch(ROUTE + '/ai-accept', {
+      const response = await fetch(route() + '/ai-accept', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ id: task.id }),
@@ -1358,7 +1367,7 @@ const groupHistory = async (roomId: string, t: HistoryTranslate): Promise<Histor
   let cursor: string | null = null
   for (let page = 0; page < 20; page += 1) {
     const suffix = cursor === null ? '' : '?cursor=' + encodeURIComponent(cursor)
-    const response = await fetch('/dsh-group-chat/api/rooms/' + encodeURIComponent(roomId) + '/events' + suffix)
+    const response = await fetch(tabPrefix() + 'dsh-group-chat/api/rooms/' + encodeURIComponent(roomId) + '/events' + suffix)
     if (!response.ok) throw new Error(t('error'))
     const payload = await response.json() as { events?: Array<{ id?: string; event?: Record<string, unknown>; createdAt?: string }>; nextCursor?: string | null; hasMore?: boolean }
     for (const record of payload.events ?? []) {
@@ -1697,7 +1706,7 @@ export const apply = (ctx: Context) => {
           + '&name=' + encodeURIComponent(attachment.name)
           + '&bytes=' + encodeURIComponent(String(attachment.bytes))
           + (cwd === '' ? '' : '&cwd=' + encodeURIComponent(cwd))
-        const response = await fetch(ROUTE + '/attachment-materialize?' + query)
+        const response = await fetch(route() + '/attachment-materialize?' + query)
         if (!response.ok) throw new Error('附件预览准备失败')
         const materialized = await response.json() as { path?: string }
         if (typeof materialized.path !== 'string') throw new Error('附件预览路径缺失')
@@ -1705,7 +1714,7 @@ export const apply = (ctx: Context) => {
           + '/' + materialized.path.split('/').map((part) => encodeURIComponent(part)).join('/')
         const right = (ctx as unknown as { sidebarRight?: { openResource?(address: string): void } }).sidebarRight
         if (right?.openResource !== undefined) right.openResource(address)
-        else window.open(new URL('/dsh-task-bus/api/attachment-materialize?' + query, window.location.origin).toString(), '_blank', 'noopener,noreferrer')
+        else window.open(new URL(route() + '/attachment-materialize?' + query, window.location.origin).toString(), '_blank', 'noopener,noreferrer')
       })().catch((cause) => { console.error('[task-bus] file preview failed', cause) })
     }
     document.addEventListener('click', onFileClick, true)

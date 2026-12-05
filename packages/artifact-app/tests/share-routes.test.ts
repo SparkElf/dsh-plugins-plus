@@ -289,7 +289,9 @@ describe('share viewer sign-in paths', () => {
     const record = await entry(created.token, 'Bearer caller-jwt')
     expect(record.status).toBe(200)
     expect(record.body).toContain('只读分享')
-    expect(record.body).toContain(SHARE_VIEW_PATH + '/' + created.token + '/render')
+    // iframe src 是相对路径：viewer 文档目录是 .../share/，相对 src 让 iframe 继承
+    // 门户 per-tab 挂载前缀（/dsh/t/<token>/），根绝对路径会丢失路由令牌。
+    expect(record.body).toContain('src="' + created.token + '/render"')
     // The temporary viewer's iframe holds the share token placeholder, never the issuer JWT.
     expect(record.body).toContain('"token":"' + created.token + '"')
     expect(record.body).not.toContain('ws-jwt')

@@ -9,6 +9,7 @@
  */
 
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { tabUrl } from './tab-url.ts'
 
 /** Addresses resolved from the host config route. */
 interface ViewerConfig {
@@ -27,12 +28,14 @@ interface RuntimeMessage {
 /**
  * Render routes are served by this DSH host, so the iframe must stay on the same origin.
  * A stale absolute base (`http://localhost:<port>/dsh-artifact-app/render` behind a proxy)
- * would point the frame at a port the browser cannot reach; keep only the pathname.
+ * would point the frame at a port the browser cannot reach; keep only the pathname and
+ * rebase it onto the document's mount prefix so the portal's per-tab route token
+ * (`/dsh/t/<token>/`) rides on the frame request and everything it loads relative to it.
  */
 const renderBase = (value: string): string => {
   try {
     const base = new URL(value, window.location.origin)
-    return base.pathname.replace(/\/+$/u, '')
+    return tabUrl(base.pathname).replace(/\/+$/u, '')
   } catch {
     return value.replace(/\/+$/u, '')
   }
@@ -74,8 +77,8 @@ export function CockpitViewer({ artifactId, reloadToken }: { artifactId: string;
     void (async () => {
       try {
         const [configResponse, tokenResponse] = await Promise.all([
-          fetch('/dsh-artifact-app/config', { headers: { accept: 'application/json' } }),
-          fetch('/dsh-artifact-app/token', { headers: { accept: 'application/json' } }),
+          fetch(tabUrl('/dsh-artifact-app/config'), { headers: { accept: 'application/json' } }),
+          fetch(tabUrl('/dsh-artifact-app/token'), { headers: { accept: 'application/json' } }),
         ])
         const configPayload = await configResponse.json() as ViewerConfig & { error?: string }
         const tokenPayload = await tokenResponse.json() as { token?: string; error?: string }
@@ -122,7 +125,7 @@ export function CockpitViewer({ artifactId, reloadToken }: { artifactId: string;
       refreshInFlightRef.current = true
       void (async () => {
         try {
-          const response = await fetch('/dsh-artifact-app/token', { headers: { accept: 'application/json' }, cache: 'no-store' })
+          const response = await fetch(tabUrl('/dsh-artifact-app/token'), { headers: { accept: 'application/json' }, cache: 'no-store' })
           const payload = await response.json() as { token?: string; error?: string }
           if (!response.ok || typeof payload.token !== 'string' || payload.token.trim() === '') {
             throw new Error(payload.error ?? '读取 DataOps 登录凭证失败')

@@ -238,9 +238,18 @@ export const KB_API = {
 /** One method name. */
 export type KbApiMethod = (typeof KB_API)[keyof typeof KB_API]
 
-/** Absolute URL for one API method. */
+/**
+ * Same-origin path for one API method, resolved against the document base.
+ *
+ * The portal serves DSH under a per-tab path prefix (`/dsh/t/<token>/`); resolving
+ * against `document.baseURI` keeps the prefix (and its route token) on every call.
+ * At a root mount this is the unchanged `/knowledge-base/api/<method>`.
+ * Client-only: the Host registers routes from `KB_API_PREFIX`, never from this helper.
+ */
 export function kbApiPath(method: KbApiMethod): string {
-  return `${KB_API_PREFIX}/${method}`
+  const base = new URL(document.baseURI)
+  const prefix = base.pathname.endsWith('/') ? base.pathname : `${base.pathname}/`
+  return `${prefix}${KB_API_PREFIX.replace(/^\/+/u, '')}/${method}`
 }
 
 /**
