@@ -1,5 +1,6 @@
 ---
 name: artifact-app-authoring
+summary: 制作数据驾驶舱/大屏看板并发布
 description: 根据数据资源制作驾驶舱 / 大屏 / 看板，或修改已有驾驶舱时使用。包含模板选择、data-slot 填写、artifactApp 运行时约束、HTML 文件预览和发布前用户确认；没有用户明确同意不得发布。
 metadata:
   permissions:

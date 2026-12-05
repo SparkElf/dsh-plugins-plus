@@ -1,5 +1,6 @@
 ---
 name: knowledge-base
+summary: 知识库检索、文档管理与知识图谱的统一入口
 description: "知识库统一入口：检索、浏览、新建、上传、改名、移动、删除全局 / 部门 / 个人文档；需要整理归档、生成文档摘要、定向向量化或读写知识图谱时，按需加载 references 中的对应流程。Use whenever the user asks about a document in the knowledge base, wants to add or organize files, or asks to summarize, vectorize, or graph the team's documentation."
 ---
 

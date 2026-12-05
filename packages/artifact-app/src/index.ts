@@ -88,6 +88,7 @@ const buildSkill = () => ({
   name: SKILL_NAME,
   description:
     '根据数据资源制作驾驶舱 / 大屏 / 看板，或修改已有驾驶舱时使用。包含模板选择、data-slot 填写、artifactApp 运行时约束、HTML 文件预览和发布前用户确认。',
+  summary: '制作数据驾驶舱/大屏看板并发布',
   invocation: { modelInvocable: true, userInvocable: true },
   provider: SKILL_NAME,
   source: 'bundled' as const,

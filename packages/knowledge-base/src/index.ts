@@ -3497,6 +3497,9 @@ export const KNOWLEDGE_SKILL_DESCRIPTION =
   '知识库统一入口：检索、浏览、新建、上传、改名、移动、删除全局 / 部门 / 个人文档；需要整理归档、生成文档摘要、定向向量化或读写知识图谱时，按需加载 references 中的对应流程。'
   + 'Cite with the stable kb://doc/<docId>/chunk/<key> token, never with line or block numbers.'
 
+/** One-line Chinese introduction the skill center shows in place of the routing description. */
+export const KNOWLEDGE_SKILL_SUMMARY = '知识库检索、文档管理与知识图谱的统一入口'
+
 /**
  * Where this package's SKILL.md lives, from either build layout.
  *
@@ -3520,6 +3523,9 @@ export function memorySkillPath(): string {
 /** Short description of the unified memory skill. */
 export const MEMORY_SKILL_DESCRIPTION =
   '个人记忆系统的统一入口：记忆守护会话、记忆抽取子代理与 SOP 评估子代理都先读它，再按角色加载 references 中的对应准则。'
+
+/** One-line Chinese introduction of the unified memory skill. */
+export const MEMORY_SKILL_SUMMARY = '个人记忆系统：守护会话、记忆抽取与 SOP 评估准则'
 
 /**
  * Where this package's tutorial document lives, from either build layout.
@@ -3575,6 +3581,7 @@ export function knowledgeBaseSkillProvider(): {
     {
       name: KNOWLEDGE_SKILL_NAME,
       description: KNOWLEDGE_SKILL_DESCRIPTION,
+      summary: KNOWLEDGE_SKILL_SUMMARY,
       invocation: KNOWLEDGE_SKILL_INVOCATION,
       source: 'bundled',
       provider: KNOWLEDGE_SKILL_PROVIDER,
@@ -3586,6 +3593,7 @@ export function knowledgeBaseSkillProvider(): {
     {
       name: MEMORY_SKILL_NAME,
       description: MEMORY_SKILL_DESCRIPTION,
+      summary: MEMORY_SKILL_SUMMARY,
       invocation: KNOWLEDGE_SKILL_INVOCATION,
       source: 'bundled',
       provider: KNOWLEDGE_SKILL_PROVIDER,
@@ -3619,6 +3627,8 @@ export function knowledgeBaseSkillProvider(): {
 export interface SkillCandidateLike {
   readonly name: string
   readonly description: string
+  /** Optional one-line human-facing introduction shown by discovery UIs. */
+  readonly summary?: string
   readonly invocation: { readonly modelInvocable: boolean; readonly userInvocable: boolean }
   readonly source: 'bundled'
   readonly provider: string
