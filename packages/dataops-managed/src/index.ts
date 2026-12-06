@@ -485,29 +485,6 @@ const metadataOptimizerSkillProvider = {
   },
 }
 
-/** Data-insight skill: hypothesis-driven analysis over queried or user-provided data. */
-const INSIGHT_SKILL_NAME = 'data-insight-analysis'
-const INSIGHT_SKILL_FILE = new URL('../skills/data-insight-analysis/SKILL.md', import.meta.url)
-const INSIGHT_SKILL_ROOT = fileURLToPath(new URL('../skills/data-insight-analysis/', import.meta.url))
-const INSIGHT_SKILL = {
-  name: INSIGHT_SKILL_NAME,
-  description: '基于数据做深度分析、归因诊断、异常排查、趋势研判与业务洞察提炼；可协同 dataops-query 多轮取数验证假设。单纯查数/拉表/出报表仅用 dataops-query。',
-  summary: '数据深度分析、归因诊断与业务洞察',
-  invocation: { modelInvocable: true, userInvocable: true },
-  provider: INSIGHT_SKILL_NAME,
-  source: 'bundled',
-  resourceBase: { kind: 'directory', path: INSIGHT_SKILL_ROOT },
-  rank: BUNDLED_SKILL_RANK,
-  locator: INSIGHT_SKILL_FILE,
-} as const
-const insightSkillProvider = {
-  name: INSIGHT_SKILL_NAME,
-  list: () => Promise.resolve([INSIGHT_SKILL]),
-  async get() {
-    return { ...INSIGHT_SKILL, content: await readFile(INSIGHT_SKILL_FILE, 'utf8') }
-  },
-}
-
 const connectorSkillProvider = {
   name: CONNECTOR_SKILL_NAME,
   list: () => Promise.resolve(connectorSkillAllowed() ? [CONNECTOR_SKILL] : []),
@@ -649,7 +626,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   ctx.skills.registerProvider(() => governanceSkillProvider)
   ctx.skills.registerProvider(() => synonymSkillProvider)
   ctx.skills.registerProvider(() => metadataOptimizerSkillProvider)
-  ctx.skills.registerProvider(() => insightSkillProvider)
+  // The analysis skill that uses this query skill as its execution layer is owned by
+  // @sparkelf/dsh-data-insight, mounted separately so personal editions keep the
+  // methodology without this managed integration.
   ctx.skills.registerProvider(() => connectorSkillProvider)
   ctx.skills.registerProvider(() => prefectScriptSkillProvider)
   ctx.skills.registerProvider(() => provisioningSkillProvider)
