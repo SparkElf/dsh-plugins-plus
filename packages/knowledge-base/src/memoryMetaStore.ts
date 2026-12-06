@@ -12,6 +12,7 @@ import { join, relative, sep } from 'node:path'
 import {
   getMemoryEntryMeta,
   listMemoryEntryMeta,
+  listMemoryDisplayMeta,
   putMemoryEntryMeta,
   removeMemoryEntryMeta,
 } from './ftsIndex.ts'
@@ -48,6 +49,23 @@ export class SqliteMemoryMetaStore implements MemoryMetaSeam {
 
   async listEntries(): Promise<Map<string, AnyMemoryEntry>> {
     return listMemoryEntryMeta(this.options.indexPath, this.options.ownerId)
+  }
+
+  /**
+   * 展示投影（标题 + 一句话摘要），按记忆根相对路径键控。
+   * 图谱写入层的 displayMeta seam 用它把 kb_memory_meta 的 display_title/摘要
+   * 填进 manifest 节点显示缓存；索引相对全路径在此映射回记忆根相对路径。
+   */
+  async listDisplayByRootRelPath(): Promise<Map<string, { title: string; summary: string }>> {
+    const byIndexPath = await listMemoryDisplayMeta(this.options.indexPath, this.options.ownerId)
+    const byRootRel = new Map<string, { title: string; summary: string }>()
+    for (const [indexPath, display] of byIndexPath) {
+      const absolute = join(this.options.actualRoot, ...indexPath.split('/'))
+      const rel = relative(this.options.memoryRoot, absolute).split(sep).join('/')
+      if (rel === '' || rel.startsWith('..')) continue
+      byRootRel.set(rel, display)
+    }
+    return byRootRel
   }
 
   async putEntry(entry: AnyMemoryEntry, rootRelPath: string): Promise<void> {

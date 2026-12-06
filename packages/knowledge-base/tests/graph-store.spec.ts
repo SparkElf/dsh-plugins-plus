@@ -104,6 +104,34 @@ describe('manifest round-trip', () => {
     expect(await readdir(root).catch(() => [])).toEqual([])
   })
 
+  it('round-trips the node display cache and keeps it absent on legacy nodes', async () => {
+    const root = await tempRoot()
+    const directory = join(root, '.graphs', 'g1')
+    const manifest = fullManifest({
+      nodes: [
+        { id: 'n1', path: '个人记忆图谱/fact/mem-1.md', title: '事实标题', summary: '一句话摘要。' },
+        { id: 'n2', path: '个人记忆图谱/lesson/mem-2.md' },
+      ],
+      edges: [],
+    })
+
+    await createManifest(directory, recordOf(manifest))
+    const read = await readManifest(directory)
+
+    expect(read?.manifest.nodes).toEqual([
+      { id: 'n1', path: '个人记忆图谱/fact/mem-1.md', title: '事实标题', summary: '一句话摘要。' },
+      { id: 'n2', path: '个人记忆图谱/lesson/mem-2.md' },
+    ])
+    // A rewrite without the cache drops it again (no stale display survives).
+    await writeManifest(directory, recordOf(fullManifest({
+      nodes: [{ id: 'n1', path: '个人记忆图谱/fact/mem-1.md' }],
+      edges: [],
+    })))
+    expect((await readManifest(directory))?.manifest.nodes).toEqual([
+      { id: 'n1', path: '个人记忆图谱/fact/mem-1.md' },
+    ])
+  })
+
   it('refuses to create over an existing store and replaces topology on write', async () => {
     const root = await tempRoot()
     const directory = join(root, '.graphs', 'g1')

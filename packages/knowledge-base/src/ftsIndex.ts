@@ -37,7 +37,7 @@ import {
 } from './outlineGuard.ts'
 import { cosineSimilarity, ensureVectorSchema, unpackVector, vectorCandidates } from './vectorIndex.ts'
 import { MEMORY_ENTRY_MARKER, normalizeMemoryType, parseMemoryEntries, type AnyMemoryEntry } from './memoryTypes.ts'
-import { memoryEntrySearchText, memoryEntryTitle } from './memoryDisplay.ts'
+import { memoryEntrySearchText, memoryEntrySummary, memoryEntryTitle } from './memoryDisplay.ts'
 import { PERSONAL_MEMORY_FOLDER } from './memoryGraphWriter.ts'
 import { MEMORY_FACT_FILE, MEMORY_PITFALL_FILE, MEMORY_PREFERENCE_FILE, MEMORY_SOURCES_MARKER } from './memoryStore.ts'
 
@@ -2447,6 +2447,43 @@ export async function listMemoryEntryMeta(indexPath: string, ownerId: string): P
         }
       }
       return byId
+    } finally {
+      db.close()
+    }
+  }))
+}
+
+/**
+ * 某 owner 全部 entry 的展示投影（标题 + 一句话摘要），按索引相对 path 键控。
+ * 记忆图谱写入层用它填充 manifest 节点的 title/summary 显示缓存：标题取
+ * display_title 列（写入时已由 memoryEntryTitle 派生），摘要从 entry_json 派生
+ * （episodic.summary / 类型内容字段 / 自由正文的首句，≤60 字单句）。
+ * 损坏的 entry_json 只丢摘要，不丢标题行。
+ */
+export async function listMemoryDisplayMeta(
+  indexPath: string,
+  ownerId: string,
+): Promise<Map<string, { title: string; summary: string }>> {
+  return withIndexLock(() => withBusyRetry(() => {
+    const db = openIndexDb(indexPath)
+    try {
+      ensureSchema(db)
+      const rows = db.prepare(
+        'SELECT path, display_title, entry_json FROM kb_memory_meta WHERE owner_id = ?',
+      ).all(ownerId) as Array<{ path: string; display_title: string | null; entry_json: string | null }>
+      const byPath = new Map<string, { title: string; summary: string }>()
+      for (const row of rows) {
+        let summary = ''
+        if (row.entry_json !== null && row.entry_json !== '') {
+          try {
+            summary = memoryEntrySummary(normalizeEntryType(JSON.parse(row.entry_json) as AnyMemoryEntry))
+          } catch {
+            // 损坏的 entry_json 不作为权威；标题列仍可展示。
+          }
+        }
+        byPath.set(row.path, { title: row.display_title ?? '', summary })
+      }
+      return byPath
     } finally {
       db.close()
     }
