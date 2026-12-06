@@ -45,6 +45,10 @@ const SKILL = {
   resourceBase: { kind: 'directory', path: SKILL_ROOT },
   rank: BUNDLED_SKILL_RANK,
   locator: SKILL_FILE,
+  // The skill center reads a provider skill's body and file tree from this absolute
+  // path; without it a Host whose skill center lacks the composed-content fallback
+  // cannot open the detail panel.
+  path: fileURLToPath(SKILL_FILE),
 } as const
 
 /** Serve the skill to the catalog. */
