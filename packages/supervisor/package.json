@@ -1,6 +1,6 @@
 {
   "name": "@sparkelf/dsh-plugin-supervisor",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "packageManager": "pnpm@11.7.0",
   "description": "Out-of-process Plus runtime Supervisor: start, stop, rebuild, and restart one Web runtime",
   "type": "module",
