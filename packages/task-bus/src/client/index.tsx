@@ -20,6 +20,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import { colors } from './theme.ts'
+import { PANEL_COPY, PANEL_NS, credentialFailureMessage, isCredentialStatus, type PanelCopyKey } from './failure-copy.ts'
 
 export const inject = ['slots', 'locale', 'uiWorkspace', 'sessions', 'sidebarRight']
 
@@ -94,6 +95,8 @@ const TASK_BUS_MODAL_CSS = `
 `
 
 const HISTORY_NS = 'task-bus.history'
+/** 面板文案翻译器：apply 注册 locale 后就位，effect 清理时清空；fetchJson 抛错时按当前语言取文案。 */
+let panelTranslate: ((key: PanelCopyKey) => string) | null = null
 const HISTORY_COPY = {
   zh: {
     title: '消息记录',
@@ -202,6 +205,8 @@ const fetchJson = async <T,>(path: string, options: { signal?: AbortSignal } = {
     await new Promise((resolve) => setTimeout(resolve, 900))
     result = await request()
   }
+  // 凭证被拒与网络故障分开：401/403 渲染本地化重登指引，不把网关的英文内部文案抛给读者。
+  if (isCredentialStatus(result.status)) throw new Error(credentialFailureMessage(panelTranslate))
   if (!result.response.ok) {
     const serverMessage = result.payload !== null && typeof result.payload === 'object'
       ? (typeof (result.payload as { error?: unknown }).error === 'string' ? (result.payload as { error: string }).error
@@ -1663,12 +1668,20 @@ const HistoryButton = ({ sessionId, sessions, t }: { sessionId: string; sessions
 export const apply = (ctx: Context) => {
   const locale = (ctx as unknown as {
     locale: {
-      register(namespace: string, dictionaries: { zh: typeof HISTORY_COPY.zh; en: typeof HISTORY_COPY.en }): () => void
-      bind(namespace: string): (key: HistoryCopyKey) => string
+      register(namespace: string, dictionaries: { zh: Record<string, string>; en: Record<string, string> }): () => void
+      bind(namespace: string): (key: string) => string
     }
   }).locale
   ctx.effect(() => locale.register(HISTORY_NS, { zh: HISTORY_COPY.zh, en: HISTORY_COPY.en }), 'task-bus: history copy')
   const t = locale.bind(HISTORY_NS)
+  ctx.effect(() => {
+    const dispose = locale.register(PANEL_NS, { zh: PANEL_COPY.zh, en: PANEL_COPY.en })
+    panelTranslate = locale.bind(PANEL_NS)
+    return () => {
+      panelTranslate = null
+      dispose()
+    }
+  }, 'task-bus: panel copy')
   const surface = ctx as unknown as {
     slots: {
       inject(name: string, factory: () => () => void): () => void
