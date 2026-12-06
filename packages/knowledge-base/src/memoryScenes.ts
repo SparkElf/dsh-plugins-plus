@@ -2,14 +2,24 @@
  * Scene clustering for dream internalization (derived view, no new engine).
  *
  * Storage stays per-type drawers; the graph organizes memory BY SCENE. A scene
- * approximates one task: entries are clustered by `sourceSession` (one session
- * ≈ one task) plus shared `entities` / `tags`, then materialized as a kg topic
- * node (`scenes/<id>.md`, body = scene cues) with `has_member` edges to the
- * member document nodes. The clustering here is a pure deterministic function;
- * the guardian LLM refines titles/cues afterwards (bilingual alias trigger words
- * are required by the write template) and may hand-edit a scene — a refined
- * scene survives re-sync. Cross-scene relations ride the overview graph links
- * (`kg_add` kind=edge graph=总图), not this module.
+ * approximates one task/topic: entries are clustered by `sourceSession` (one
+ * session ≈ one task) plus shared `entities` / `tags`, gated by a time window so
+ * a long-lived session (the guardian itself) does not bridge weeks of unrelated
+ * work into one cluster. Oversized clusters are split by sub-topic, then time
+ * bucket, then session, then balanced chunks, bounded by {@link SCENE_MAX_MEMBERS}.
+ * Entries left unassigned by the strict pass get one relaxed residual pass
+ * (≥1 shared tag/entity within the window) so coherent leftovers still form
+ * draft scenes instead of silently accumulating.
+ *
+ * Clusters are materialized as kg topic nodes (`scenes/<id>.md`, body = scene
+ * cues) with `has_member` edges to the member document nodes. The clustering
+ * here is a pure deterministic function; the guardian LLM refines titles/cues
+ * afterwards (bilingual alias trigger words are required by the write template),
+ * may hand-edit a scene, and may create curated scenes through
+ * `memory_scenes(create)` — a refined scene survives re-sync and adopts a
+ * successor cluster when membership drifts (see MemoryGraphWriter.syncScenes).
+ * Cross-scene relations ride the overview graph links (`kg_add` kind=edge
+ * graph=总图), not this module.
  *
  * @module @sparkelf/dsh-knowledge-base/memory-scenes
  */
@@ -26,6 +36,10 @@ export interface SceneMemberInput {
   sourceSession?: string
   entities?: string[]
   tags?: string[]
+  /** When the entry was written (ISO); fallback time source. */
+  createdAt?: string
+  /** When the remembered thing happened (ISO); preferred over createdAt. */
+  sourceTime?: string
 }
 
 /** One derived cluster before it becomes a scene spec. */
@@ -36,7 +50,16 @@ export interface SceneCluster {
   entities: string[]
   tags: string[]
   sourceSessions: string[]
+  /** ISO date span of the members' known times, when any are known. */
+  timeRange?: { from: string; to: string }
 }
+
+/** Two entries may only link when their times are at most this far apart. */
+export const SCENE_LINK_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+/** Hard cap on distinct member documents per derived scene; oversized clusters split. */
+export const SCENE_MAX_MEMBERS = 12
+/** A single document needs no scene view; clusters below this are dropped. */
+export const SCENE_MIN_MEMBERS = 2
 
 const normalizeToken = (value: string): string => value.trim().toLowerCase()
 
@@ -50,17 +73,126 @@ const sharedCount = (left: readonly string[] | undefined, right: readonly string
   return count
 }
 
+/** The entry's event time: sourceTime wins, createdAt is the fallback. */
+const timeOf = (entry: SceneMemberInput): number | undefined => {
+  const raw = entry.sourceTime ?? entry.createdAt
+  if (raw === undefined || raw.trim() === '') return undefined
+  const parsed = Date.parse(raw)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+const tokensOf = (entry: SceneMemberInput): Set<string> =>
+  new Set([...(entry.tags ?? []), ...(entry.entities ?? [])].map(normalizeToken).filter(token => token !== ''))
+
+/** Cross-session link thresholds: the strict pass needs stronger evidence than the residual pass. */
+interface LinkRule {
+  minSharedEntities: number
+  minSharedTags: number
+}
+
+const STRICT_LINK: LinkRule = { minSharedEntities: 1, minSharedTags: 2 }
+const RESIDUAL_LINK: LinkRule = { minSharedEntities: 1, minSharedTags: 1 }
+
 /**
- * Cluster entries into scenes.
- *
- * Link rule (deterministic): two entries join one cluster when they share a
- * non-empty `sourceSession`, at least one `entity`, or at least two `tags`.
- * Only clusters spanning ≥2 distinct documents become scenes — a single
- * document needs no scene view. The scene id is a content hash of the sorted
- * member paths, so an unchanged membership keeps its id (and its hand-refined
- * cues) across runs.
+ * Deterministic link predicate. Same-session entries link within the time
+ * window (a long-lived session spans many tasks); cross-session entries need
+ * shared entities/tags AND the window. When either time is unknown the window
+ * cannot be evaluated and the structural rule alone decides (legacy behavior
+ * for undated inputs).
  */
-export function clusterMemoryScenes(entries: readonly SceneMemberInput[]): SceneCluster[] {
+const canLink = (left: SceneMemberInput, right: SceneMemberInput, rule: LinkRule): boolean => {
+  const leftTime = timeOf(left)
+  const rightTime = timeOf(right)
+  const withinWindow = leftTime === undefined || rightTime === undefined
+    || Math.abs(leftTime - rightTime) <= SCENE_LINK_WINDOW_MS
+  const sameSession = left.sourceSession !== undefined && left.sourceSession.trim() !== ''
+    && left.sourceSession === right.sourceSession
+  if (sameSession) return withinWindow
+  if (!withinWindow) return false
+  return sharedCount(left.entities, right.entities) >= rule.minSharedEntities
+    || sharedCount(left.tags, right.tags) >= rule.minSharedTags
+}
+
+/** Distinct documents of a group, sorted by path (first entry per path represents it). */
+const distinctDocs = (members: readonly SceneMemberInput[]): SceneMemberInput[] => {
+  const byPath = new Map<string, SceneMemberInput>()
+  for (const member of members) if (!byPath.has(member.path)) byPath.set(member.path, member)
+  return [...byPath.values()].sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
+}
+
+/**
+ * Split an oversized group into ≤cap pieces, deterministically:
+ * 1. sub-topic — the most frequent tag/entity token covering a strict subset
+ *    (≥2 docs, not all) peels off as its own piece;
+ * 2. time buckets — 7-day buckets anchored at the earliest member time;
+ * 3. sourceSession groups;
+ * 4. balanced chunks over path-sorted documents (last resort).
+ * Every branch recurses on strictly smaller document sets, so this terminates.
+ */
+function splitOversized(members: readonly SceneMemberInput[]): SceneMemberInput[][] {
+  const docs = distinctDocs(members)
+  if (docs.length <= SCENE_MAX_MEMBERS) return [[...members]]
+
+  // 1) Dominant sub-topic token.
+  const frequency = new Map<string, number>()
+  for (const doc of docs) {
+    for (const token of tokensOf(doc)) frequency.set(token, (frequency.get(token) ?? 0) + 1)
+  }
+  const ranked = [...frequency.entries()].sort((left, right) =>
+    right[1] - left[1] || (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0))
+  const pivot = ranked.find(([, count]) => count >= 2 && count < docs.length)?.[0]
+  if (pivot !== undefined) {
+    const withToken = members.filter(member => tokensOf(member).has(pivot))
+    const withoutToken = members.filter(member => !tokensOf(member).has(pivot))
+    if (withToken.length > 0 && withoutToken.length > 0) {
+      return [...splitOversized(withToken), ...splitOversized(withoutToken)]
+    }
+  }
+
+  // 2) Time buckets (only when every document is dated, so buckets are total).
+  const docTimes = docs.map(timeOf)
+  if (docTimes.every((time): time is number => time !== undefined)) {
+    const times = docTimes as number[]
+    const anchor = Math.min(...times)
+    const buckets = new Map<number, SceneMemberInput[]>()
+    for (const member of members) {
+      const time = timeOf(member)
+      const key = time === undefined ? 0 : Math.floor((time - anchor) / SCENE_LINK_WINDOW_MS)
+      const bucket = buckets.get(key)
+      if (bucket === undefined) buckets.set(key, [member])
+      else bucket.push(member)
+    }
+    if (buckets.size >= 2) {
+      return [...buckets.keys()].sort((left, right) => left - right)
+        .flatMap(key => splitOversized(buckets.get(key)!))
+    }
+  }
+
+  // 3) Source-session groups.
+  const bySession = new Map<string, SceneMemberInput[]>()
+  for (const member of members) {
+    const key = member.sourceSession?.trim() ?? ''
+    const bucket = bySession.get(key)
+    if (bucket === undefined) bySession.set(key, [member])
+    else bucket.push(member)
+  }
+  if (bySession.size >= 2) {
+    return [...bySession.keys()].sort()
+      .flatMap(key => splitOversized(bySession.get(key)!))
+  }
+
+  // 4) Balanced chunks over path-sorted documents.
+  const chunkCount = Math.ceil(docs.length / SCENE_MAX_MEMBERS)
+  const chunkSize = Math.ceil(docs.length / chunkCount)
+  const chunkOfPath = new Map<string, number>()
+  for (const [index, doc] of docs.entries()) chunkOfPath.set(doc.path, Math.floor(index / chunkSize))
+  const chunks: SceneMemberInput[][] = Array.from({ length: chunkCount }, () => [])
+  for (const member of members) chunks[chunkOfPath.get(member.path) ?? 0]!.push(member)
+  return chunks.filter(chunk => chunk.length > 0)
+}
+
+/** One union-find clustering pass under a link rule, with cap enforcement. */
+function clusterPass(entries: readonly SceneMemberInput[], rule: LinkRule): SceneCluster[] {
   const sorted = [...entries].sort((left, right) => (
     left.path < right.path ? -1 : left.path > right.path ? 1 : left.id < right.id ? -1 : left.id > right.id ? 1 : 0
   ))
@@ -86,13 +218,7 @@ export function clusterMemoryScenes(entries: readonly SceneMemberInput[]): Scene
   }
   for (let i = 0; i < sorted.length; i += 1) {
     for (let j = i + 1; j < sorted.length; j += 1) {
-      const left = sorted[i]!
-      const right = sorted[j]!
-      const sameSession = left.sourceSession !== undefined && left.sourceSession.trim() !== ''
-        && left.sourceSession === right.sourceSession
-      if (sameSession || sharedCount(left.entities, right.entities) >= 1 || sharedCount(left.tags, right.tags) >= 2) {
-        union(i, j)
-      }
+      if (canLink(sorted[i]!, sorted[j]!, rule)) union(i, j)
     }
   }
   const groups = new Map<number, SceneMemberInput[]>()
@@ -104,17 +230,56 @@ export function clusterMemoryScenes(entries: readonly SceneMemberInput[]): Scene
   }
   const clusters: SceneCluster[] = []
   for (const group of groups.values()) {
-    const byPath = new Map<string, SceneMemberInput>()
-    for (const member of group) if (!byPath.has(member.path)) byPath.set(member.path, member)
-    if (byPath.size < 2) continue
-    const members = [...byPath.values()].sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
-    const entities = [...new Set(group.flatMap(member => member.entities ?? []).map(normalizeToken).filter(token => token !== ''))].sort()
-    const tags = [...new Set(group.flatMap(member => member.tags ?? []).map(normalizeToken).filter(token => token !== ''))].sort()
-    const sourceSessions = [...new Set(group.map(member => member.sourceSession?.trim() ?? '').filter(value => value !== ''))].sort()
-    const hash = createHash('sha1').update(members.map(member => member.path).join('\u0000')).digest('hex').slice(0, 10)
-    clusters.push({ id: `scene-${hash}`, members, entities, tags, sourceSessions })
+    for (const piece of splitOversized(group)) {
+      const members = distinctDocs(piece)
+      if (members.length < SCENE_MIN_MEMBERS) continue
+      const entities = [...new Set(piece.flatMap(member => member.entities ?? []).map(normalizeToken).filter(token => token !== ''))].sort()
+      const tags = [...new Set(piece.flatMap(member => member.tags ?? []).map(normalizeToken).filter(token => token !== ''))].sort()
+      const sourceSessions = [...new Set(piece.map(member => member.sourceSession?.trim() ?? '').filter(value => value !== ''))].sort()
+      const times = piece.map(timeOf).filter((time): time is number => time !== undefined)
+      const hash = createHash('sha1').update(members.map(member => member.path).join('\u0000')).digest('hex').slice(0, 10)
+      clusters.push({
+        id: `scene-${hash}`,
+        members,
+        entities,
+        tags,
+        sourceSessions,
+        ...(times.length === 0 ? {} : {
+          timeRange: {
+            from: new Date(Math.min(...times)).toISOString().slice(0, 10),
+            to: new Date(Math.max(...times)).toISOString().slice(0, 10),
+          },
+        }),
+      })
+    }
   }
-  return clusters.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+  return clusters
+}
+
+/**
+ * Cluster entries into scenes.
+ *
+ * Strict pass: two entries join one cluster when they share a non-empty
+ * `sourceSession`, at least one `entity`, or at least two `tags` — and their
+ * times are within {@link SCENE_LINK_WINDOW_MS} (unknown times fall back to the
+ * structural rule). Oversized clusters split by sub-topic/time/session/chunks
+ * down to {@link SCENE_MAX_MEMBERS} documents. Only clusters spanning
+ * ≥{@link SCENE_MIN_MEMBERS} distinct documents become scenes. A relaxed
+ * residual pass (≥1 shared tag/entity, same window) then clusters the entries
+ * the strict pass left unassigned, so coherent leftovers form draft scenes
+ * instead of accumulating outside the scene layer.
+ *
+ * The scene id is a content hash of the sorted member paths, so an unchanged
+ * membership keeps its id (and its hand-refined cues) across runs.
+ */
+export function clusterMemoryScenes(entries: readonly SceneMemberInput[]): SceneCluster[] {
+  const primary = clusterPass(entries, STRICT_LINK)
+  const assigned = new Set(primary.flatMap(cluster => cluster.members.map(member => member.path)))
+  const residual = entries.filter(entry => !assigned.has(entry.path))
+  const secondary = residual.length >= SCENE_MIN_MEMBERS ? clusterPass(residual, RESIDUAL_LINK) : []
+  const byId = new Map<string, SceneCluster>()
+  for (const cluster of [...primary, ...secondary]) if (!byId.has(cluster.id)) byId.set(cluster.id, cluster)
+  return [...byId.values()].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
 }
 
 /**
@@ -126,6 +291,7 @@ export function sceneSpecFromCluster(cluster: SceneCluster): MemorySceneSpec {
   const first = cluster.members[0]!
   const title = `场景：${first.title} 等 ${String(cluster.members.length)} 片段`
   const cueParts: string[] = []
+  if (cluster.timeRange !== undefined) cueParts.push(`时间跨度（time span）: ${cluster.timeRange.from} ~ ${cluster.timeRange.to}`)
   if (cluster.sourceSessions.length > 0) cueParts.push(`来源会话任务（source session）: ${cluster.sourceSessions.join(', ')}`)
   if (cluster.entities.length > 0) cueParts.push(`共享实体（entities）: ${cluster.entities.join(', ')}`)
   if (cluster.tags.length > 0) cueParts.push(`共享标签（tags）: ${cluster.tags.join(', ')}`)

@@ -1278,6 +1278,32 @@ describe('two-stage query recall: scene summaries + snippets', () => {
     for (const entry of personal) expect(entry.snippet).toBeUndefined()
   })
 
+  it('archived scenes never surface in query recall; a guardian update revives them', async () => {
+    const f = await sceneFixture()
+    const writer = new MemoryGraphWriter({ scopeRoot: f.scopeRoot, now: () => new Date(NOW) })
+    // The curated scene's member documents disappear → sync archives it.
+    await rm(join(f.memoryRoot, 'fact', `${f.fact.id}.md`), { force: true })
+    await rm(join(f.memoryRoot, 'lesson', `${f.lesson.id}.md`), { force: true })
+    const sync = await writer.syncScenes([])
+    expect(sync.archived).toEqual([f.sceneId])
+    const resolveWith = async (graph: Awaited<ReturnType<typeof loadGraph>>) => resolveMemoryContext({
+      viewer: viewer(),
+      usersRoot: f.usersRoot,
+      userId: 'u1',
+      graphs: [graph],
+      personalMemoryRoot: f.memoryRoot,
+      query: '口径',
+    })
+    const archivedGraph = await loadGraph(f.scopeRoot, 'personal-memory')
+    const archived = await resolveWith(archivedGraph)
+    expect(archived.entries.some(entry => entry.mode === 'scene')).toBe(false)
+
+    await writer.updateScene(f.sceneId, { cues: '指标口径 / metric definition；别名: 口径, caliber' })
+    const revivedGraph = await loadGraph(f.scopeRoot, 'personal-memory')
+    const revived = await resolveWith(revivedGraph)
+    expect(revived.entries.some(entry => entry.mode === 'scene' && entry.sourceId === f.sceneId)).toBe(true)
+  })
+
   it('windows a long hit body around the matched term', async () => {
     const f = await sceneFixture()
     const long = '前置铺垫。'.repeat(60) + '口径以财务为准。' + '后续说明。'.repeat(60)

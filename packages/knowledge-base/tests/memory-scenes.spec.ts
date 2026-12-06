@@ -107,34 +107,49 @@ describe('scene layer in the personal-memory graph', () => {
     expect(isMemoryDocPath('personal/u1/个人记忆图谱/lesson/x.md')).toBe(true)
   })
 
-  it('re-sync keeps hand-refined scenes, drops stale derived ones, and recomputes membership', async () => {
+  it('re-sync keeps hand-refined scenes and their membership, drops stale derived ones', async () => {
     const { scopeRoot, store, writer } = await fixture()
     await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K1', statement: '甲', sourceSession: 's1' })
     await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K2', statement: '乙', sourceSession: 's1' })
+    await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K3', statement: '丙', sourceSession: 's2' })
+    await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K4', statement: '丁', sourceSession: 's2' })
     const listed = await store.listEntries()
     const specs = clusterMemoryScenes(listed.map(entry => ({
       id: entry.id, type: entry.type, path: entry.path, title: entry.id, sourceSession: entry.sourceSession,
     }))).map(sceneSpecFromCluster)
     await writer.syncScenes(specs)
-    const sceneId = specs[0]!.id
+    expect(specs).toHaveLength(2)
+    const refinedSpec = specs[0]!
+    const refinedId = refinedSpec.id
+    const staleId = specs[1]!.id
 
     // Hand-refine the cues (bilingual aliases) — origin becomes mixed.
-    await writer.updateScene(sceneId, { title: '指标口径任务', cues: '指标口径 / metric definition；别名: 口径, caliber' })
-    const refined = await readFile(join(scopeRoot, '个人记忆图谱', 'scenes', `${sceneId}.md`), 'utf8')
+    await writer.updateScene(refinedId, { title: '指标口径任务', cues: '指标口径 / metric definition；别名: 口径, caliber' })
+    const refined = await readFile(join(scopeRoot, '个人记忆图谱', 'scenes', `${refinedId}.md`), 'utf8')
     expect(refined).toContain('origin: mixed')
     expect(refined).toContain('caliber')
 
     // Re-sync with the same membership keeps the refined bytes.
     await writer.syncScenes(specs)
-    expect(await readFile(join(scopeRoot, '个人记忆图谱', 'scenes', `${sceneId}.md`), 'utf8')).toBe(refined)
+    expect(await readFile(join(scopeRoot, '个人记忆图谱', 'scenes', `${refinedId}.md`), 'utf8')).toBe(refined)
 
-    // A derived scene absent from the new specs is removed; a mixed one survives.
-    const removed = await writer.syncScenes([])
+    // A derived scene absent from the new specs is removed; a mixed one survives
+    // WITH its recorded membership (curated scenes no longer orphan into empties).
+    const removed = await writer.syncScenes([refinedSpec])
     expect(removed.changed).toBe(true)
     const scenes = await writer.listScenes()
     expect(scenes).toHaveLength(1)
-    expect(scenes[0]).toMatchObject({ id: sceneId, origin: 'mixed', title: '指标口径任务' })
+    expect(scenes[0]).toMatchObject({ id: refinedId, origin: 'mixed', title: '指标口径任务' })
     expect(scenes[0]!.cues).toContain('caliber')
+    expect(scenes[0]!.members).toEqual(refinedSpec.memberPaths)
+    expect(await writer.listScenes().then(all => all.some(scene => scene.id === staleId))).toBe(false)
+
+    // An empty spec list keeps the curated scene and its edges untouched.
+    const kept = await writer.syncScenes([])
+    expect(kept.changed).toBe(false)
+    const after = await writer.listScenes()
+    expect(after).toHaveLength(1)
+    expect(after[0]!.members).toEqual(refinedSpec.memberPaths)
   })
 
   it('listScenes reports members from the manifest edges', async () => {
@@ -230,5 +245,227 @@ describe('memory_scenes get/list: two-stage recall round 2 (owner read)', () => 
       .rejects.toThrow(/guardian/i)
     await expect(tool(ownerHost).execute({ action: 'update', sceneId: 'scene-nope', cues: 'x' }, { agent: { id: 'ordinary' } }))
       .rejects.toThrow(/guardian/i)
+  })
+
+  it('create is guardian-only and writes a curated scene readable by the owner', async () => {
+    const root = await tempRoot()
+    const guardianHost = hostFor(root, true)
+    const store = await guardianHost.storeFor('u1')
+    const a = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'C1', statement: '甲', privacy: 'normal' })
+    const b = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'C2', statement: '乙', privacy: 'normal' })
+    const memberPaths = [`fact/${a.id}.md`, `fact/${b.id}.md`]
+    await expect(tool(hostFor(root, false)).execute(
+      { action: 'create', title: '手工主题', cues: '主题 / topic', memberPaths },
+      { agent: { id: 'ordinary' } },
+    )).rejects.toThrow(/guardian/i)
+    await expect(tool(guardianHost).execute(
+      { action: 'create', title: '', cues: '主题 / topic', memberPaths },
+      { agent: { id: 'guardian-1' } },
+    )).rejects.toThrow(/title and cues/)
+    const created = await tool(guardianHost).execute(
+      { action: 'create', title: '手工主题', cues: '主题 / topic；别名: 口径, caliber', memberPaths },
+      { agent: { id: 'guardian-1' } },
+    )
+    expect(created).toMatchObject({ ok: true, action: 'create', members: 2 })
+    const list = await tool(hostFor(root, false)).execute({ action: 'list' }, { agent: { id: 'ordinary' } })
+    const scenes = list.scenes as Array<{ id: string; origin: string; members: string[] }>
+    expect(scenes).toHaveLength(1)
+    expect(scenes[0]).toMatchObject({ id: created.id, origin: 'mixed' })
+    expect(scenes[0]!.members).toEqual([...memberPaths].sort())
+  })
+
+  it('sync reports unassigned entries and the create-curation hint at >= 5', async () => {
+    const root = await tempRoot()
+    const guardianHost = hostFor(root, true)
+    const store = await guardianHost.storeFor('u1')
+    for (let i = 0; i < 6; i += 1) {
+      await store.upsertFact({ type: 'fact', factKind: 'decision', key: `U${String(i)}`, statement: `独立事实 ${String(i)}`, privacy: 'normal' })
+    }
+    const result = await tool(guardianHost).execute({ action: 'sync' }, { agent: { id: 'guardian-1' } })
+    expect(result).toMatchObject({ ok: true, sceneCount: 0, unassignedEntries: 6 })
+    expect(String(result.curation)).toContain('create')
+    expect(result.unassignedPaths).toHaveLength(6)
+  })
+})
+
+describe('scene clustering v2: time window, cap, sub-topic split, residual pass', () => {
+  const day = (offset: number): string => new Date(Date.UTC(2026, 10, 1 + offset)).toISOString()
+
+  it('splits a long-lived session by the 7-day window instead of one mega-cluster', () => {
+    const clusters = clusterMemoryScenes([
+      member('a1', 'fact/a1.md', { sourceSession: 'long-lived', createdAt: day(0) }),
+      member('a2', 'fact/a2.md', { sourceSession: 'long-lived', createdAt: day(1) }),
+      member('b1', 'fact/b1.md', { sourceSession: 'long-lived', createdAt: day(20) }),
+      member('b2', 'fact/b2.md', { sourceSession: 'long-lived', createdAt: day(21) }),
+    ])
+    expect(clusters).toHaveLength(2)
+    for (const cluster of clusters) expect(cluster.members).toHaveLength(2)
+    expect(clusters.flatMap(cluster => cluster.members.map(m => m.path)).sort())
+      .toEqual(['fact/a1.md', 'fact/a2.md', 'fact/b1.md', 'fact/b2.md'])
+  })
+
+  it('cross-session tag links require time proximity; sourceTime wins over createdAt', () => {
+    const near = [
+      member('a', 'fact/a.md', { tags: ['迁移', 'rollback'], createdAt: day(0) }),
+      member('b', 'fact/b.md', { tags: ['迁移', 'rollback'], createdAt: day(6) }),
+    ]
+    expect(clusterMemoryScenes(near)).toHaveLength(1)
+    const far = [
+      member('a', 'fact/a.md', { tags: ['迁移', 'rollback'], createdAt: day(0) }),
+      member('b', 'fact/b.md', { tags: ['迁移', 'rollback'], createdAt: day(8) }),
+    ]
+    expect(clusterMemoryScenes(far)).toHaveLength(0)
+    // sourceTime is the event time: written late but happened close together.
+    const sourceTimeNear = [
+      member('a', 'fact/a.md', { tags: ['迁移', 'rollback'], createdAt: day(0), sourceTime: day(0) }),
+      member('b', 'fact/b.md', { tags: ['迁移', 'rollback'], createdAt: day(30), sourceTime: day(2) }),
+    ]
+    expect(clusterMemoryScenes(sourceTimeNear)).toHaveLength(1)
+  })
+
+  it('caps a scene at 12 documents, splits deterministically, and keeps every document', () => {
+    const entries = Array.from({ length: 15 }, (_, i) =>
+      member(`m${String(i)}`, `fact/m${String(i).padStart(2, '0')}.md`, { sourceSession: 's', createdAt: day(0) }))
+    const clusters = clusterMemoryScenes(entries)
+    expect(clusters.length).toBeGreaterThanOrEqual(2)
+    for (const cluster of clusters) expect(cluster.members.length).toBeLessThanOrEqual(12)
+    expect(clusters.flatMap(cluster => cluster.members.map(m => m.path)).sort())
+      .toEqual(entries.map(entry => entry.path).sort())
+    expect(clusterMemoryScenes([...entries].reverse())).toEqual(clusters)
+  })
+
+  it('splits an oversized cluster by dominant sub-topic first', () => {
+    const entries = [
+      ...Array.from({ length: 9 }, (_, i) => member(`bot${String(i)}`, `fact/bot${String(i)}.md`, { sourceSession: 's', tags: ['bot'], createdAt: day(0) })),
+      ...Array.from({ length: 6 }, (_, i) => member(`ui${String(i)}`, `fact/ui${String(i)}.md`, { sourceSession: 's', tags: ['ui'], createdAt: day(0) })),
+    ]
+    const clusters = clusterMemoryScenes(entries)
+    expect(clusters).toHaveLength(2)
+    expect(clusters.map(cluster => cluster.members.length).sort((a, b) => a - b)).toEqual([6, 9])
+    for (const cluster of clusters) {
+      const tagSets = cluster.members.map(m => m.tags ?? [])
+      expect(tagSets.every(tags => tags.includes('bot')) || tagSets.every(tags => tags.includes('ui'))).toBe(true)
+    }
+  })
+
+  it('gives strict-pass leftovers one relaxed residual pass (>=1 shared tag within the window)', () => {
+    const clusters = clusterMemoryScenes([
+      member('a', 'fact/a.md', { tags: ['巡检'], createdAt: day(0) }),
+      member('b', 'fact/b.md', { tags: ['巡检'], createdAt: day(2) }),
+      member('solo', 'fact/solo.md', { tags: ['独个'], createdAt: day(0) }),
+    ])
+    expect(clusters).toHaveLength(1)
+    expect(clusters[0]!.members.map(m => m.path)).toEqual(['fact/a.md', 'fact/b.md'])
+  })
+
+  it('draft cues carry the time span for recall', () => {
+    const clusters = clusterMemoryScenes([
+      member('a', 'fact/a.md', { sourceSession: 's', createdAt: day(0) }),
+      member('b', 'fact/b.md', { sourceSession: 's', createdAt: day(3) }),
+    ])
+    const spec = sceneSpecFromCluster(clusters[0]!)
+    expect(spec.cues).toContain('时间跨度（time span）: 2026-11-01 ~ 2026-11-04')
+  })
+})
+
+describe('curated scene lifecycle: inheritance, archive, create', () => {
+  async function fixture() {
+    const root = await tempRoot()
+    const scopeRoot = join(root, 'personal', 'u1')
+    const store = new MemoryStore(join(scopeRoot, '个人记忆图谱'), { now: () => NOW })
+    const writer = new MemoryGraphWriter({ scopeRoot, now: () => NOW })
+    return { root, scopeRoot, store, writer }
+  }
+
+  const specsOf = async (store: MemoryStore) => {
+    const listed = await store.listEntries()
+    return clusterMemoryScenes(listed.map(entry => ({
+      id: entry.id, type: entry.type, path: entry.path, title: entry.id,
+      createdAt: entry.createdAt,
+      ...(entry.sourceSession === undefined ? {} : { sourceSession: entry.sourceSession }),
+    }))).map(sceneSpecFromCluster)
+  }
+
+  it('a refined scene adopts its majority-overlap successor instead of orphaning empty', async () => {
+    const { scopeRoot, store, writer } = await fixture()
+    await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K1', statement: '甲', sourceSession: 's1' })
+    await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K2', statement: '乙', sourceSession: 's1' })
+    const specs = await specsOf(store)
+    await writer.syncScenes(specs)
+    const oldId = specs[0]!.id
+    await writer.updateScene(oldId, { title: '口径任务', cues: '口径 / caliber；别名: 口径, caliber' })
+
+    // Membership drifts: a third entry joins the same session → new content hash.
+    const third = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K3', statement: '丙', sourceSession: 's1' })
+    const next = await specsOf(store)
+    expect(next[0]!.id).not.toBe(oldId)
+    const result = await writer.syncScenes(next)
+    expect(result.inherited).toEqual([oldId])
+    const scenes = await writer.listScenes()
+    expect(scenes).toHaveLength(1)
+    expect(scenes[0]).toMatchObject({ id: oldId, origin: 'mixed', title: '口径任务' })
+    expect(scenes[0]!.cues).toContain('caliber')
+    expect(scenes[0]!.members).toEqual(next[0]!.memberPaths)
+    const doc = await readFile(join(scopeRoot, '个人记忆图谱', 'scenes', `${oldId}.md`), 'utf8')
+    expect(doc).toContain(`fact/${third.id}.md`) // sourceRefs refreshed to the successor membership
+  })
+
+  it('archives a curated scene whose members are all gone; update revives it', async () => {
+    const { scopeRoot, store, writer } = await fixture()
+    const a = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K1', statement: '甲', sourceSession: 's1' })
+    const b = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K2', statement: '乙', sourceSession: 's1' })
+    const specs = await specsOf(store)
+    await writer.syncScenes(specs)
+    const sceneId = specs[0]!.id
+    await writer.updateScene(sceneId, { title: '口径任务', cues: '口径 / caliber' })
+    await rm(join(scopeRoot, '个人记忆图谱', 'fact', `${a.id}.md`), { force: true })
+    await rm(join(scopeRoot, '个人记忆图谱', 'fact', `${b.id}.md`), { force: true })
+
+    const result = await writer.syncScenes([])
+    expect(result.archived).toEqual([sceneId])
+    const scenes = await writer.listScenes()
+    expect(scenes).toHaveLength(1)
+    expect(scenes[0]).toMatchObject({ id: sceneId, archived: true })
+    expect(scenes[0]!.members).toEqual([])
+    const doc = await readFile(join(scopeRoot, '个人记忆图谱', 'scenes', `${sceneId}.md`), 'utf8')
+    expect(doc).toContain('status: archived')
+
+    await writer.updateScene(sceneId, { cues: '口径 / caliber；别名: 口径, caliber' })
+    const revived = await writer.listScenes()
+    expect(revived[0]!.archived).toBe(false)
+    expect(await readFile(join(scopeRoot, '个人记忆图谱', 'scenes', `${sceneId}.md`), 'utf8')).not.toContain('status: archived')
+  })
+
+  it('createScene writes a curated scene whose membership survives derived re-sync', async () => {
+    const { scopeRoot, store, writer } = await fixture()
+    const a = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K1', statement: '甲', privacy: 'normal' })
+    const b = await store.upsertLesson({ type: 'lesson', errorSignature: 'E1', context: 'c', solution: 's', aliases: ['踩坑', 'pitfall'], privacy: 'normal' })
+    const memberPaths = [`fact/${a.id}.md`, `lesson/${b.id}.md`]
+    const created = await writer.createScene({ title: '手工主题', cues: '主题 / topic；别名: 口径, caliber', memberPaths })
+    expect(created.id).toMatch(/^scene-[0-9a-f]{10}$/)
+    const scenes = await writer.listScenes()
+    expect(scenes).toHaveLength(1)
+    expect(scenes[0]).toMatchObject({ id: created.id, origin: 'mixed', title: '手工主题', archived: false })
+    expect(scenes[0]!.members).toEqual([...memberPaths].sort())
+    const loaded = await loadGraph(scopeRoot, 'personal-memory')
+    expect(validateGraph(loaded)).toEqual([])
+    expect(loaded.edges.filter(edge => edge.type === SCENE_MEMBER_EDGE_TYPE)).toHaveLength(2)
+
+    // No derived cluster claims it: the curated scene keeps its members.
+    const kept = await writer.syncScenes([])
+    expect(kept.changed).toBe(false)
+    expect((await writer.listScenes())[0]!.members).toEqual([...memberPaths].sort())
+
+    // An explicit id works; duplicates and bad members are refused.
+    const explicit = await writer.createScene({ id: 'scene-custom', title: '另一个', cues: '另一 / another', memberPaths: [memberPaths[0]!] })
+    expect(explicit.id).toBe('scene-custom')
+    await expect(writer.createScene({ id: 'scene-custom', title: 'x', cues: 'y', memberPaths: [memberPaths[0]!] }))
+      .rejects.toThrow(/already exists/)
+    await expect(writer.createScene({ title: 'x', cues: 'y', memberPaths: ['fact/nope.md'] }))
+      .rejects.toThrow(/does not exist/)
+    await expect(writer.createScene({ title: 'x', cues: 'y', memberPaths: ['../evil.md'] }))
+      .rejects.toThrow(/safe/)
+    await expect(writer.createScene({ title: 'x', cues: 'y', memberPaths: [] }))
+      .rejects.toThrow(/non-empty/)
   })
 })
