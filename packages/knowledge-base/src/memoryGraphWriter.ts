@@ -33,6 +33,7 @@
  * @module @sparkelf/dsh-knowledge-base/memory-graph-writer
  */
 
+import { createHash } from 'node:crypto'
 import { readFile, readdir, rm, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import {
@@ -59,7 +60,7 @@ import {
   MEMORY_SOP_DIR,
   MEMORY_ENTRY_DIRS,
 } from './memoryStore.ts'
-import { parseSimpleYaml, stringifySimpleYaml, writeFileAtomic } from './memoryBindings.ts'
+import { parseSimpleYaml, stringifySimpleYaml, writeFileAtomic, type YamlRecord } from './memoryBindings.ts'
 import { isSafeMemorySlug } from './memoryTypes.ts'
 import { clipMemoryLine, firstMemorySentence, looksTechnicalMemoryValue } from './memoryDisplay.ts'
 
@@ -81,6 +82,35 @@ export interface MemorySceneSpec {
   cues: string
   /** Member document paths relative to the memory root. */
   memberPaths: string[]
+}
+
+/** One scene document as the sync reads it (front matter + body). */
+interface SceneDocument {
+  /** File stem, e.g. `scene-abc123`. */
+  id: string
+  /** Memory-root-relative document path, `scenes/<id>.md`. */
+  rel: string
+  origin: string
+  archived: boolean
+  /** Member paths relative to the memory root, from `sourceRefs`. */
+  memberPaths: string[]
+  front: YamlRecord
+  body: string
+}
+
+/** Split a scene document into its front matter and trimmed body. */
+function splitSceneFrontMatter(text: string): { front: YamlRecord; body: string } {
+  const lines = text.split('\n')
+  if ((lines[0] ?? '').trim() === '---') {
+    const closing = lines.findIndex((line, index) => index > 0 && line.trim() === '---')
+    if (closing > 0) {
+      return {
+        front: parseSimpleYaml(lines.slice(1, closing).join('\n')) as YamlRecord,
+        body: lines.slice(closing + 1).join('\n').trim(),
+      }
+    }
+  }
+  return { front: {}, body: text.trim() }
 }
 
 /** Writer construction options. */
@@ -361,63 +391,226 @@ export class MemoryGraphWriter {
    *
    * Scenes are a DERIVED view, not a second authority: an existing scene document
    * keeps its bytes (the guardian/user may have refined title/cues), a stale
-   * AI-derived scene is removed, and a manually authored scene (`origin` other
-   * than `ai`) survives even when clustering no longer produces it. Membership
-   * edges are always recomputed from the given specs.
+   * AI-derived scene is removed, and a curated scene (`origin` other than `ai`)
+   * survives even when clustering no longer produces it. Membership:
+   * - a wanted spec whose id already exists keeps the document's title/cues and
+   *   refreshes `sourceRefs` to the spec membership;
+   * - a wanted spec with a NEW id adopts a curated scene when both member sets
+   *   overlap by a majority (≥2 shared documents, ≥half of each side), so a
+   *   refined scene follows its successor cluster instead of orphaning;
+   * - a surviving curated scene nobody claimed keeps the membership recorded in
+   *   its `sourceRefs` (curation is authoritative), resolved against the files
+   *   that still exist;
+   * - a curated scene with zero resolvable members is archived (`status:
+   *   archived` in front matter; recall skips it, `update` revives it).
    */
-  async syncScenes(scenes: MemorySceneSpec[]): Promise<PersonalMemoryGraphResult> {
-    const wanted = new Map<string, MemorySceneSpec>(scenes.map(scene => [`${MEMORY_SCENES_DIR}/${scene.id}.md`, scene] as const))
-    const scenesDir = join(this.memoryPath, MEMORY_SCENES_DIR)
-    let existingNames: string[] = []
+  async syncScenes(scenes: MemorySceneSpec[]): Promise<PersonalMemoryGraphResult & { archived: string[]; inherited: string[] }> {
+    const existing = await this.readSceneDocuments()
+    const archived: string[] = []
+    const inherited: string[] = []
+    const claimed = new Set<string>()
+    const wanted = new Map<string, MemorySceneSpec>()
+    for (const spec of [...scenes].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))) {
+      const memberPaths = [...new Set(spec.memberPaths)].sort()
+      let id = spec.id
+      if (existing.has(id)) {
+        claimed.add(id)
+      } else {
+        // Adopt a curated successor: majority overlap on both sides, deterministic pick.
+        let best: { doc: SceneDocument; overlap: number } | undefined
+        for (const doc of existing.values()) {
+          if (doc.origin === 'ai' || doc.archived || claimed.has(doc.id)) continue
+          const old = new Set(doc.memberPaths)
+          const overlap = memberPaths.filter(path => old.has(path)).length
+          if (overlap < 2 || overlap * 2 < memberPaths.length || overlap * 2 < old.size) continue
+          if (best === undefined || overlap > best.overlap || (overlap === best.overlap && doc.id < best.doc.id)) {
+            best = { doc, overlap }
+          }
+        }
+        if (best !== undefined) {
+          id = best.doc.id
+          claimed.add(id)
+          inherited.push(id)
+        }
+      }
+      wanted.set(`${MEMORY_SCENES_DIR}/${id}.md`, { ...spec, id, memberPaths })
+    }
+
+    // Write new derived documents; refresh membership of claimed ones in place.
+    for (const [rel, spec] of wanted) {
+      const absolute = join(this.memoryPath, ...rel.split('/'))
+      const doc = existing.get(spec.id)
+      const scopeRefs = spec.memberPaths.map(member => `${this.memoryRoot}/${member}`)
+      if (doc === undefined) {
+        const fields = {
+          id: nodeIdFor(`${this.memoryRoot}/${rel}`),
+          type: 'topic',
+          title: spec.title,
+          authority: 'advisory',
+          internalizable: true,
+          origin: 'ai',
+          reviewStatus: 'draft',
+          tags: ['scene'],
+          sourceRefs: scopeRefs,
+        }
+        await writeFileAtomic(absolute, `---\n${stringifySimpleYaml(fields)}---\n\n${spec.cues.trim()}\n`)
+        continue
+      }
+      const sameMembers = JSON.stringify(doc.memberPaths) === JSON.stringify(spec.memberPaths)
+      if (sameMembers && !doc.archived) continue // keep the refined bytes untouched
+      const front: YamlRecord = { ...doc.front, sourceRefs: scopeRefs }
+      if (doc.archived) delete front.status // re-derived membership revives the scene
+      await this.writeSceneDocument(rel, front, doc.body)
+    }
+
+    // Stale derived documents go; curated ones stay with their recorded membership.
+    for (const doc of existing.values()) {
+      if (wanted.has(doc.rel) || doc.origin !== 'ai') continue
+      await rm(join(this.memoryPath, ...doc.rel.split('/')), { force: true })
+    }
+
+    const memoryPaths = new Set(await this.scanMemoryPaths())
+    const edgeMembers = new Map<string, string[]>()
+    for (const [rel, spec] of wanted) {
+      edgeMembers.set(spec.id, spec.memberPaths.filter(member => memoryPaths.has(`${this.memoryRoot}/${member}`)))
+    }
+    for (const doc of existing.values()) {
+      if (wanted.has(doc.rel) || doc.origin === 'ai') continue
+      const resolvable = doc.memberPaths.filter(member => memoryPaths.has(`${this.memoryRoot}/${member}`))
+      if (resolvable.length === 0 && !doc.archived) {
+        await this.writeSceneDocument(doc.rel, { ...doc.front, status: 'archived' }, doc.body)
+        archived.push(doc.id)
+      }
+      edgeMembers.set(doc.id, resolvable)
+    }
+
+    const existingManifest = await this.tryLoadManifest()
+    const manifest = existingManifest ?? this.emptyManifest()
+    const result = await this.reconcile(manifest, memoryPaths, existingManifest === undefined, pathToId =>
+      this.sceneEdgesFrom(edgeMembers, pathToId))
+    return { ...result, archived, inherited }
+  }
+
+  /**
+   * Create one curated scene (guardian `memory_scenes(create)`): a topic document
+   * with `origin: mixed` that survives derived re-syncs, plus `has_member` edges.
+   * Member paths must be existing memory documents; the id defaults to the
+   * content hash of the sorted member paths.
+   */
+  async createScene(spec: { id?: string; title: string; cues: string; memberPaths: string[] }): Promise<{ id: string; path: string; members: number }> {
+    const title = spec.title.trim()
+    const cues = spec.cues.trim()
+    if (title === '' || cues === '') {
+      throw new MemoryGraphWriterError('invalid-option', 'scene title and cues must be non-empty')
+    }
+    if (!Array.isArray(spec.memberPaths) || spec.memberPaths.length === 0) {
+      throw new MemoryGraphWriterError('invalid-option', 'scene memberPaths must be a non-empty array of memory document paths')
+    }
+    const memberPaths = [...new Set(spec.memberPaths.map(path => path.trim()))].sort()
+    for (const member of memberPaths) {
+      if (!isSafeRelativePath(member) || !member.toLowerCase().endsWith('.md')) {
+        throw new MemoryGraphWriterError('unsafe-path', `scene member path is not a safe .md path: ${JSON.stringify(member)}`)
+      }
+      if (!(await this.isFile(join(this.memoryPath, ...member.split('/'))))) {
+        throw new MemoryGraphWriterError('missing-memory-document', `scene member document ${member} does not exist`)
+      }
+    }
+    const requested = spec.id?.trim() ?? ''
+    const id = requested === ''
+      ? `scene-${createHash('sha1').update(memberPaths.join('\u0000')).digest('hex').slice(0, 10)}`
+      : requested
+    if (!isSafeMemorySlug(id)) {
+      throw new MemoryGraphWriterError('unsafe-path', `scene id is not a safe file name: ${JSON.stringify(id)}`)
+    }
+    const rel = `${MEMORY_SCENES_DIR}/${id}.md`
+    if (await this.isFile(join(this.memoryPath, ...rel.split('/')))) {
+      throw new MemoryGraphWriterError('invalid-option', `scene ${id} already exists; refine it with memory_scenes(update)`)
+    }
+    const fields = {
+      id: nodeIdFor(`${this.memoryRoot}/${rel}`),
+      type: 'topic',
+      title,
+      authority: 'advisory',
+      internalizable: true,
+      origin: 'mixed',
+      reviewStatus: 'draft',
+      tags: ['scene'],
+      sourceRefs: memberPaths.map(member => `${this.memoryRoot}/${member}`),
+    }
+    await writeFileAtomic(join(this.memoryPath, ...rel.split('/')), `---\n${stringifySimpleYaml(fields)}---\n\n${cues}\n`)
+    const documents = await this.readSceneDocuments()
+    const memoryPaths = new Set(await this.scanMemoryPaths())
+    const edgeMembers = new Map<string, string[]>()
+    for (const doc of documents.values()) {
+      edgeMembers.set(doc.id, doc.memberPaths.filter(member => memoryPaths.has(`${this.memoryRoot}/${member}`)))
+    }
+    const manifest = (await this.tryLoadManifest()) ?? this.emptyManifest()
+    await this.reconcile(manifest, memoryPaths, false, pathToId => this.sceneEdgesFrom(edgeMembers, pathToId))
+    return { id, path: rel, members: memberPaths.length }
+  }
+
+  /** has_member edges for every scene document, resolved against the manifest nodes. */
+  private sceneEdgesFrom(edgeMembers: Map<string, string[]>, pathToId: Map<string, string>): GraphManifestEdge[] {
+    const edges: GraphManifestEdge[] = []
+    for (const sceneId of [...edgeMembers.keys()].sort()) {
+      const from = pathToId.get(`${this.memoryRoot}/${MEMORY_SCENES_DIR}/${sceneId}.md`)
+      if (from === undefined) continue
+      for (const member of [...new Set(edgeMembers.get(sceneId)!)].sort()) {
+        const to = pathToId.get(`${this.memoryRoot}/${member}`)
+        if (to === undefined) continue
+        edges.push({ id: `${sceneId}--${to}`, from, to, type: SCENE_MEMBER_EDGE_TYPE })
+      }
+    }
+    return edges
+  }
+
+  /** Read every scene document's front matter and recorded membership. */
+  private async readSceneDocuments(): Promise<Map<string, SceneDocument>> {
+    const directory = join(this.memoryPath, MEMORY_SCENES_DIR)
+    let names: string[] = []
     try {
-      existingNames = (await readdir(scenesDir, { withFileTypes: true }))
+      names = (await readdir(directory, { withFileTypes: true }))
         .filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
-        .map(entry => entry.name)
+        .map(entry => entry.name).sort()
     } catch (error) {
       if (!isErrnoCode(error, 'ENOENT') && !isErrnoCode(error, 'ENOTDIR')) throw error
     }
-    for (const [rel, scene] of wanted) {
-      const absolute = join(this.memoryPath, ...rel.split('/'))
-      if (await this.isFile(absolute)) continue
-      const scopePath = `${this.memoryRoot}/${rel}`
-      const fields = {
-        id: nodeIdFor(scopePath),
-        type: 'topic',
-        title: scene.title,
-        authority: 'advisory',
-        internalizable: true,
-        origin: 'ai',
-        reviewStatus: 'draft',
-        tags: ['scene'],
-        sourceRefs: scene.memberPaths.map(member => `${this.memoryRoot}/${member}`),
-      }
-      const body = scene.cues.trim()
-      await writeFileAtomic(absolute, `---\n${stringifySimpleYaml(fields)}---\n\n${body}\n`)
-    }
-    for (const name of existingNames) {
+    const documents = new Map<string, SceneDocument>()
+    const prefix = `${this.memoryRoot}/`
+    for (const name of names) {
       const rel = `${MEMORY_SCENES_DIR}/${name}`
-      if (wanted.has(rel)) continue
-      const absolute = join(this.memoryPath, ...rel.split('/'))
-      const text = await readFileSafe(absolute)
-      // A manually authored/edited scene is not derived output; keep it.
-      if (text !== undefined && !/^origin:\s*ai\s*$/mu.test(text)) continue
-      await rm(absolute, { force: true })
+      const text = await readFileSafe(join(this.memoryPath, ...rel.split('/')))
+      if (text === undefined) continue
+      const { front, body } = splitSceneFrontMatter(text)
+      const refs = Array.isArray(front.sourceRefs)
+        ? (front.sourceRefs as unknown[]).filter((value): value is string => typeof value === 'string')
+        : []
+      const memberPaths = [...new Set(
+        refs.filter(ref => ref.startsWith(prefix)).map(ref => ref.slice(prefix.length)).filter(isSafeRelativePath),
+      )].sort()
+      const id = name.slice(0, -3)
+      documents.set(id, {
+        id,
+        rel,
+        // A document without an explicit origin is hand-authored: keep it like
+        // the pre-v2 sync did (only `origin: ai` marks derived output).
+        origin: typeof front.origin === 'string' && front.origin.trim() !== '' ? front.origin : 'mixed',
+        archived: front.status === 'archived',
+        memberPaths,
+        front,
+        body,
+      })
     }
-    const existing = await this.tryLoadManifest()
-    const manifest = existing ?? this.emptyManifest()
-    return this.reconcile(manifest, new Set(await this.scanMemoryPaths()), existing === undefined, pathToId => {
-      const edges: GraphManifestEdge[] = []
-      for (const scene of scenes) {
-        const from = pathToId.get(`${this.memoryRoot}/${MEMORY_SCENES_DIR}/${scene.id}.md`)
-        if (from === undefined) continue
-        for (const member of [...new Set(scene.memberPaths)].sort()) {
-          const to = pathToId.get(`${this.memoryRoot}/${member}`)
-          if (to === undefined) continue
-          edges.push({ id: `${scene.id}--${to}`, from, to, type: SCENE_MEMBER_EDGE_TYPE })
-        }
-      }
-      return edges
-    })
+    return documents
+  }
+
+  /** Rewrite one scene document, coercing internalizable back to a real boolean. */
+  private async writeSceneDocument(rel: string, front: YamlRecord, body: string): Promise<void> {
+    const fields = {
+      ...front,
+      internalizable: front.internalizable === true || front.internalizable === 'true',
+    }
+    await writeFileAtomic(join(this.memoryPath, ...rel.split('/')), `---\n${stringifySimpleYaml(fields)}---\n\n${body}\n`)
   }
 
   private memoryPathsOf(manifest: GraphManifest): string[] {
@@ -430,6 +623,7 @@ export class MemoryGraphWriter {
    * Refine one scene document (title/cues). A manual refinement marks the scene
    * `origin: mixed` so the next derived sync keeps it even when clustering
    * changes. The manifest topology is untouched; membership stays derived.
+   * Refining an archived scene revives it (the archived mark is cleared).
    */
   async updateScene(sceneId: string, patch: { title?: string; cues?: string }): Promise<{ path: string; updated: boolean }> {
     if (!isSafeMemorySlug(sceneId)) {
@@ -441,34 +635,26 @@ export class MemoryGraphWriter {
     if (text === undefined) {
       throw new MemoryGraphWriterError('missing-memory-document', `scene ${sceneId} does not exist`)
     }
-    const lines = text.split('\n')
-    let front: Record<string, unknown> = {}
-    let body = text
-    if ((lines[0] ?? '').trim() === '---') {
-      const closing = lines.findIndex((line, index) => index > 0 && line.trim() === '---')
-      if (closing > 0) {
-        front = parseSimpleYaml(lines.slice(1, closing).join('\n'))
-        body = lines.slice(closing + 1).join('\n').trim()
-      }
-    }
+    const { front, body } = splitSceneFrontMatter(text)
     const title = patch.title?.trim() ?? (typeof front.title === 'string' ? front.title : sceneId)
     const cues = patch.cues?.trim() ?? body
     // parseSimpleYaml reads scalars as strings; the graph loader needs a real
     // boolean for internalizable, so coerce it back before re-serializing.
-    const fields = {
+    const fields: YamlRecord = {
       ...front,
       title,
       origin: 'mixed',
       internalizable: front.internalizable === true || front.internalizable === 'true',
     }
+    if (fields.status === 'archived') delete fields.status
     await writeFileAtomic(absolute, `---\n${stringifySimpleYaml(fields)}---\n\n${cues}\n`)
     return { path: rel, updated: true }
   }
 
   /** Current scene documents with their member edges (derived view listing). */
-  async listScenes(): Promise<Array<{ id: string; title: string; cues: string; origin: string; members: string[] }>> {
+  async listScenes(): Promise<Array<{ id: string; title: string; cues: string; origin: string; archived: boolean; members: string[] }>> {
     const manifest = await this.tryLoadManifest()
-    const scenes: Array<{ id: string; title: string; cues: string; origin: string; members: string[] }> = []
+    const scenes: Array<{ id: string; title: string; cues: string; origin: string; archived: boolean; members: string[] }> = []
     const directory = join(this.memoryPath, MEMORY_SCENES_DIR)
     let names: string[] = []
     try {
@@ -483,16 +669,7 @@ export class MemoryGraphWriter {
       const rel = `${MEMORY_SCENES_DIR}/${name}`
       const text = await readFileSafe(join(this.memoryPath, ...rel.split('/')))
       if (text === undefined) continue
-      const lines = text.split('\n')
-      let front: Record<string, unknown> = {}
-      let body = text.trim()
-      if ((lines[0] ?? '').trim() === '---') {
-        const closing = lines.findIndex((line, index) => index > 0 && line.trim() === '---')
-        if (closing > 0) {
-          front = parseSimpleYaml(lines.slice(1, closing).join('\n'))
-          body = lines.slice(closing + 1).join('\n').trim()
-        }
-      }
+      const { front, body } = splitSceneFrontMatter(text)
       const sceneNodeId = nodeIdByPath.get(`${this.memoryRoot}/${rel}`)
       const members = (manifest?.edges ?? [])
         .filter(edge => edge.type === SCENE_MEMBER_EDGE_TYPE && edge.from === sceneNodeId)
@@ -506,6 +683,7 @@ export class MemoryGraphWriter {
         title: typeof front.title === 'string' ? front.title : name.slice(0, -3),
         cues: body,
         origin: typeof front.origin === 'string' ? front.origin : 'ai',
+        archived: front.status === 'archived',
         members,
       })
     }

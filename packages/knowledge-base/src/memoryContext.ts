@@ -733,7 +733,9 @@ function snippetAround(body: string, terms: readonly string[]): string {
  * graph is identified by id + root equal to the caller's own personal scope
  * (the Host builds `personalMemoryRoot` from the authenticated user, so the
  * root match is itself owner-scoped). Without a loaded graph the scene
- * document's `sourceRefs` is the member-count fallback.
+ * document's `sourceRefs` is the member-count fallback. Archived scenes
+ * (`status: archived`, the sync's empty-scene retirement mark) never surface
+ * in recall; a guardian `memory_scenes(update)` revives them.
  */
 async function resolveSceneSummaries(
   personalMemoryRoot: string,
@@ -789,6 +791,7 @@ async function resolveSceneSummaries(
     const front = document.frontMatter === null || document.frontMatter.trim() === ''
       ? {}
       : parseSimpleYaml(document.frontMatter)
+    if (front.status === 'archived') continue
     const sourceRefs = Array.isArray(front.sourceRefs)
       ? (front.sourceRefs as unknown[]).filter((value): value is string => typeof value === 'string')
       : []

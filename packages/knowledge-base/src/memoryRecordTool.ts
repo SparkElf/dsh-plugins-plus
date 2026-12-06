@@ -403,18 +403,29 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
     defineTool({
       name: 'memory_scenes',
       description: 'Sync or refine the derived scene layer of the personal memory graph, and read one scene\'s members. '
-        + 'action=sync (guardian only) clusters active entries by sourceSession + shared entities/tags and rebuilds scene topic nodes '
-        + '(scenes/<id>.md, body = cues) with has_member edges; hand-refined scenes survive re-sync. '
+        + 'action=sync (guardian only) clusters active entries by sourceSession + shared entities/tags within a 7-day time window, '
+        + 'caps each scene at 12 member documents (oversized clusters split by sub-topic/time/session), and gives unassigned leftovers '
+        + 'one relaxed residual pass; it rebuilds scene topic nodes (scenes/<id>.md, body = cues) with has_member edges. '
+        + 'Hand-refined scenes survive re-sync and adopt a successor cluster on majority membership overlap; a curated scene with no '
+        + 'resolvable members is archived automatically. sync returns the unassigned entry count — when it stays >= 5, create curated '
+        + 'scenes for the leftover topics with action=create. '
         + 'action=list (owner read) returns current scenes with members. action=get (owner read) returns one scene\'s '
         + 'cues plus its member entries in full — the two-stage recall round 2 after memory_search returned scene '
-        + 'summaries; no guardian session required. action=update (guardian only) refines one scene title/cues — cues MUST '
+        + 'summaries; no guardian session required. action=create (guardian only) writes one curated scene '
+        + '(title + cues + memberPaths of existing memory documents; origin=mixed, survives re-sync). '
+        + 'action=update (guardian only) refines one scene title/cues and revives an archived scene — cues MUST '
         + 'carry bilingual zh+en alias/synonym trigger words so pure BM25 recall can hit the scene. '
         + 'Scenes are a derived view, not a second authority; cross-scene relations use the overview graph links (kg_add graph=总图).',
       parameters: {
-        action: { type: 'string', description: 'sync (default) | list | get | update.' },
-        sceneId: { type: 'string', description: 'Scene id for action=get/update.' },
+        action: { type: 'string', description: 'sync (default) | list | get | create | update.' },
+        sceneId: { type: 'string', description: 'Scene id for action=get/update; optional explicit id for action=create.' },
         title: { type: 'string', description: 'New scene title (update).' },
         cues: { type: 'string', description: 'New scene cues (update); include zh+en aliases/synonym trigger words.' },
+        memberPaths: {
+          type: 'array',
+          description: 'Member document paths relative to the memory root (create), e.g. ["lesson/mem-….md", "记忆日志/2026-12-01.md"].',
+          items: { type: 'string' },
+        },
       },
       output: jsonOutput,
       execute: async (args: Record<string, unknown>, exec: { agent?: { id?: string } }) => {
@@ -464,6 +475,20 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
           const caller = await requireGuardian(host, exec.agent?.id)
           const store = await host.storeFor(caller.userId)
           const writer = host.graphWriterFor(caller.userId)
+          if (action === 'create') {
+            const title = typeof args.title === 'string' ? args.title : ''
+            const cues = typeof args.cues === 'string' ? args.cues : ''
+            if (title.trim() === '' || cues.trim() === '') {
+              throw new KnowledgeToolError('invalid', 'action=create requires title and cues (cues with zh+en alias trigger words)')
+            }
+            if (!Array.isArray(args.memberPaths) || args.memberPaths.length === 0) {
+              throw new KnowledgeToolError('invalid', 'action=create requires a non-empty memberPaths array of memory document paths')
+            }
+            const memberPaths = args.memberPaths.map(value => String(value))
+            const sceneId = typeof args.sceneId === 'string' && args.sceneId.trim() !== '' ? args.sceneId.trim() : undefined
+            const result = await writer.createScene({ ...(sceneId === undefined ? {} : { id: sceneId }), title, cues, memberPaths })
+            return asJson({ ok: true, action, ...result })
+          }
           if (action === 'update') {
             const sceneId = String(args.sceneId ?? '')
             if (sceneId === '') throw new KnowledgeToolError('invalid', 'action=update requires sceneId')
@@ -473,26 +498,37 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
             const result = await writer.updateScene(sceneId, { ...(title === undefined ? {} : { title }), ...(cues === undefined ? {} : { cues }) })
             return asJson({ ok: true, action, sceneId, ...result })
           }
-          if (action !== 'sync') throw new KnowledgeToolError('invalid', 'action must be sync, list, get or update')
+          if (action !== 'sync') throw new KnowledgeToolError('invalid', 'action must be sync, list, get, create or update')
           const listed = await store.listEntries()
           const clusters = clusterMemoryScenes(listed.map(entry => ({
             id: entry.id,
             type: entry.type,
             path: entry.path,
             title: memoryEntryTitle(entry),
+            createdAt: entry.createdAt,
+            ...(entry.sourceTime === undefined ? {} : { sourceTime: entry.sourceTime }),
             ...(entry.sourceSession === undefined ? {} : { sourceSession: entry.sourceSession }),
             ...(entry.entities === undefined ? {} : { entities: entry.entities }),
             ...(entry.tags === undefined ? {} : { tags: entry.tags }),
           })))
           const specs = clusters.map(sceneSpecFromCluster)
           const result = await writer.syncScenes(specs)
+          const assigned = new Set(specs.flatMap(spec => spec.memberPaths))
+          const unassigned = listed.filter(entry => !assigned.has(entry.path))
           return asJson({
             ok: true,
             action,
             sceneCount: specs.length,
             scenes: specs.map(spec => ({ id: spec.id, title: spec.title, members: spec.memberPaths.length })),
             graphChanged: result.changed,
+            archived: result.archived,
+            inherited: result.inherited,
+            unassignedEntries: unassigned.length,
+            unassignedPaths: [...new Set(unassigned.map(entry => entry.path))].sort().slice(0, 50),
             note: specs.length > 0 ? 'Refine each scene cues with bilingual zh+en alias trigger words via action=update.' : undefined,
+            ...(unassigned.length >= 5
+              ? { curation: 'unassigned >= 5: group the leftover paths by topic and create curated scenes via action=create (title+cues with zh+en aliases).' }
+              : {}),
           })
         } catch (error) {
           throw asKnowledgeToolError(error)
