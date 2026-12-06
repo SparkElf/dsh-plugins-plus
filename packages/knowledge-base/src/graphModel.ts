@@ -43,8 +43,16 @@ export type MemoryOrigin = 'human' | 'ai' | 'mixed'
 /** Review state shown in the UI. */
 export type MemoryReviewStatus = 'draft' | 'reviewed' | 'approved'
 
-/** One node reference in the graph manifest; the body lives at `path`. */
-export interface GraphManifestNode { id: string; path: string }
+/**
+ * One node reference in the graph manifest; the body lives at `path`.
+ *
+ * `title`/`summary` are an optional DISPLAY CACHE for zero-frontmatter documents
+ * (the per-entry memory files whose metadata authority is SQLite `kb_memory_meta`).
+ * The memory graph writer refreshes them from that authority at sync time; a
+ * document's own front matter still wins over the cache when it carries a title.
+ * They are derived presentation, never a second body store.
+ */
+export interface GraphManifestNode { id: string; path: string; title?: string; summary?: string }
 
 /** One edge in the graph manifest. `doc` is an optional scope-relative relation document. */
 export interface GraphManifestEdge {
@@ -71,7 +79,11 @@ export interface GraphNodeAttributes {
 }
 
 /** A node as loaded: attributes plus where its body lives and whether it was found. */
-export interface LoadedGraphNode extends GraphNodeAttributes { path: string; missing: boolean }
+export interface LoadedGraphNode extends GraphNodeAttributes {
+  path: string; missing: boolean
+  /** One-line display summary from the manifest display cache; empty when absent. */
+  summary?: string
+}
 
 /**
  * An edge as loaded.
@@ -728,7 +740,14 @@ const parseManifest = (
         report(`"nodes[${index}]" must have a non-empty "id" and "path"`)
         return
       }
-      nodes.push({ id: item.id, path: item.path })
+      const nodeTitle = optionalString(item.title, `nodes[${index}].title`, report)
+      const nodeSummary = optionalString(item.summary, `nodes[${index}].summary`, report)
+      nodes.push({
+        id: item.id,
+        path: item.path,
+        ...(nodeTitle === undefined ? {} : { title: nodeTitle }),
+        ...(nodeSummary === undefined ? {} : { summary: nodeSummary }),
+      })
     })
   }
 
@@ -814,14 +833,20 @@ interface LoadedNodeResult {
 /** Load one node body and its front matter. Missing/unreadable bodies become issues. */
 const loadNode = async (root: string, manifestNode: GraphManifestNode): Promise<LoadedNodeResult> => {
   const issues: GraphValidationIssue[] = []
-  const fallback = fallbackNodeAttributes(manifestNode.id, titleFromPath(manifestNode.path))
+  // The manifest display cache (memory meta authority) outranks the file-name
+  // stem, so a zero-frontmatter `mem-<uuid>.md` entry still reads as its title.
+  const cachedTitle = typeof manifestNode.title === 'string' && manifestNode.title.trim() !== ''
+    ? manifestNode.title
+    : undefined
+  const summary = typeof manifestNode.summary === 'string' ? manifestNode.summary : ''
+  const fallback = fallbackNodeAttributes(manifestNode.id, cachedTitle ?? titleFromPath(manifestNode.path))
   if (!isSafeRelativePath(manifestNode.path)) {
     issues.push(errorIssue(
       'path-escape',
       `node "${manifestNode.id}" path "${manifestNode.path}" is not a safe scope-relative path`,
       manifestNode.path,
     ))
-    return { node: { ...fallback, path: manifestNode.path, missing: true }, issues }
+    return { node: { ...fallback, path: manifestNode.path, missing: true, summary }, issues }
   }
   const absolute = pathInsideRoot(root, manifestNode.path)
   if (absolute === undefined) {
@@ -830,7 +855,7 @@ const loadNode = async (root: string, manifestNode: GraphManifestNode): Promise<
       `node "${manifestNode.id}" path "${manifestNode.path}" escapes the scope root`,
       manifestNode.path,
     ))
-    return { node: { ...fallback, path: manifestNode.path, missing: true }, issues }
+    return { node: { ...fallback, path: manifestNode.path, missing: true, summary }, issues }
   }
 
   let source: string
@@ -845,19 +870,19 @@ const loadNode = async (root: string, manifestNode: GraphManifestNode): Promise<
       `node "${manifestNode.id}" document "${manifestNode.path}" ${reason}`,
       manifestNode.path,
     ))
-    return { node: { ...fallback, path: manifestNode.path, missing: true }, issues }
+    return { node: { ...fallback, path: manifestNode.path, missing: true, summary }, issues }
   }
 
   const parsed = parseFrontMatter(source, {
     idFallback: manifestNode.id,
-    titleFallback: titleFromPath(manifestNode.path),
+    titleFallback: cachedTitle ?? titleFromPath(manifestNode.path),
     missingBlockSeverity: 'warning',
   })
   issues.push(...parsed.issues.map(issue => (
     issue.ref === undefined ? { ...issue, ref: manifestNode.path } : issue
   )))
   if (parsed.attributes === null) {
-    return { node: { ...fallback, path: manifestNode.path, missing: false }, issues }
+    return { node: { ...fallback, path: manifestNode.path, missing: false, summary }, issues }
   }
   if (parsed.attributes.id !== manifestNode.id) {
     issues.push(warningIssue(
@@ -867,7 +892,7 @@ const loadNode = async (root: string, manifestNode: GraphManifestNode): Promise<
     ))
   }
   return {
-    node: { ...parsed.attributes, id: manifestNode.id, path: manifestNode.path, missing: false },
+    node: { ...parsed.attributes, id: manifestNode.id, path: manifestNode.path, missing: false, summary },
     issues,
   }
 }

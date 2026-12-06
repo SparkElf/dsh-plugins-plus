@@ -195,8 +195,18 @@ async function readRecord(conn: Connection): Promise<GraphManifestRecord | undef
     nodes: [],
     edges: [],
   }
-  const nodeRows = await conn.queryAsync('MATCH (n:GraphNode) RETURN n.id AS id, n.path AS path ORDER BY n.ord')
-  manifest.nodes = nodeRows.rows.map(row => ({ id: String(row.id), path: String(row.path) }))
+  // title/summary are the optional display cache (memory meta authority); rows
+  // written before the cache existed return null and stay absent, so an old
+  // store round-trips byte-identically through the migration comparison.
+  const nodeRows = await conn.queryAsync(
+    'MATCH (n:GraphNode) RETURN n.id AS id, n.path AS path, n.title AS title, n.summary AS summary ORDER BY n.ord',
+  )
+  manifest.nodes = nodeRows.rows.map(row => ({
+    id: String(row.id),
+    path: String(row.path),
+    ...(row.title === null || row.title === undefined ? {} : { title: String(row.title) }),
+    ...(row.summary === null || row.summary === undefined ? {} : { summary: String(row.summary) }),
+  }))
   const edgeRows = await conn.queryAsync(
     'MATCH (a:GraphNode)-[r:GRAPH_EDGE]->(b:GraphNode) '
     + 'RETURN r.id AS id, a.id AS from, b.id AS to, r.type AS type, r.doc AS doc ORDER BY r.ord',
@@ -257,9 +267,11 @@ async function writeRecord(conn: Connection, record: GraphManifestRecord, graphD
     throw new GraphStoreError('round-trip', graphDir, 'the metadata node was not created')
   }
   if (manifest.nodes.length > 0) {
-    const rows = manifest.nodes.map((node, ord) => ({ id: node.id, path: node.path, ord }))
+    const rows = manifest.nodes.map((node, ord) => ({
+      id: node.id, path: node.path, ord, title: node.title ?? null, summary: node.summary ?? null,
+    }))
     const created = await conn.queryAsync(
-      'UNWIND $rows AS row CREATE (:GraphNode {id: row.id, path: row.path, ord: row.ord})',
+      'UNWIND $rows AS row CREATE (:GraphNode {id: row.id, path: row.path, ord: row.ord, title: row.title, summary: row.summary})',
       { rows },
     )
     if (created.stats.nodes_created !== rows.length) {

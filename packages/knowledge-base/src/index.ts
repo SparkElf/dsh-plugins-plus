@@ -6613,7 +6613,10 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
                 store: memoryStoreFor(caller.userId),
                 settings: new MemorySettingsStore(memoryUsersRoot),
                 defaultEnabled,
-                graphWriter: new MemoryGraphWriter({ scopeRoot: personalScope }),
+                graphWriter: new MemoryGraphWriter({
+                  scopeRoot: personalScope,
+                  displayMeta: () => memoryMetaFor(caller.userId).listDisplayByRootRelPath(),
+                }),
                 // List-row neutral fallbacks follow the same settings language as
                 // the Sources projection (历史会话 ↔ History).
                 locale: hostSourcesLocale(),
@@ -8157,7 +8160,11 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
     return join(localConfig(config).actualRoot, 'personal', userId)
   }
   const graphWriterFor = (userId: string): MemoryGraphWriter =>
-    new MemoryGraphWriter({ scopeRoot: personalScopeRootFor(userId) })
+    new MemoryGraphWriter({
+      scopeRoot: personalScopeRootFor(userId),
+      // 图谱节点显示缓存与记忆页同源：kb_memory_meta 的 display_title + 一句话摘要。
+      displayMeta: () => memoryMetaFor(userId).listDisplayByRootRelPath(),
+    })
   // md 降噪后的元信息权威 seam：把记忆根相对路径映射到知识索引库 kb_memory_meta。
   // 注入后 MemoryStore 写零 frontmatter 干净 md + populate SQLite，读取面以 SQLite 为权威。
   const memoryMetaFor = (userId: string): SqliteMemoryMetaStore => new SqliteMemoryMetaStore({

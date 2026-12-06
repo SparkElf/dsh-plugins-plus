@@ -87,6 +87,39 @@ export function memoryEntryContent(entry: AnyMemoryEntry): string {
   }
 }
 
+/** One display summary line: a single sentence, capped around 60 characters. */
+export const MEMORY_SUMMARY_MAX_CHARS = 60
+
+/**
+ * The first sentence of a text as ONE display line: whitespace collapsed, cut at
+ * the first sentence terminator (。！？!?), capped at {@link MEMORY_SUMMARY_MAX_CHARS}
+ * characters with an ellipsis. Never contains a newline, so a graph block can
+ * show it as the second line under the title.
+ */
+export function firstMemorySentence(value: string, max = MEMORY_SUMMARY_MAX_CHARS): string {
+  const clean = value.replace(/\s+/gu, ' ').trim()
+  if (clean === '') return ''
+  // An ASCII period only ends a sentence when followed by a space or the end,
+  // so `e.g.` inside a sentence does not cut it in half.
+  const match = /^.*?(?:[。！？!?]|\.(?=\s|$))/u.exec(clean)
+  let sentence = match === null ? clean : match[0]
+  if (sentence.length > max) sentence = `${sentence.slice(0, max - 1)}…`
+  return sentence
+}
+
+/**
+ * One entry's display summary: the episodic summary, else the type-appropriate
+ * content field, else the free body — reduced to one capped sentence. Shared by
+ * the memory graph writer (manifest display cache) and any read surface that
+ * shows a one-line preview, so both agree on the same sentence.
+ */
+export function memoryEntrySummary(entry: AnyMemoryEntry): string {
+  entry = normalizedEntry(entry)
+  const content = memoryEntryContent(entry)
+  const body = typeof entry.body === 'string' ? entry.body : ''
+  return firstMemorySentence(content.trim() !== '' ? content : body)
+}
+
 /**
  * 一条记忆 entry 的可检索全文（标题 + 各类型内容字段 + 标签 + 自由正文）。
  *

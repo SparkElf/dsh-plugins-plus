@@ -90,7 +90,9 @@ function nodeAsTopic(node: LoadedGraphNode, viewBase: string): KnowledgeGraphTop
     depth: 1,
     domain: node.type,
     tags: [...node.tags],
-    summary: '',
+    // The manifest display cache (memory meta authority) carries the one-line
+    // summary; the canvas block shows it under the title.
+    summary: node.summary ?? '',
     body: '',
     folder: nodeFolder(node),
     path: viewPath,

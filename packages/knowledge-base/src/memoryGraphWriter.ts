@@ -18,6 +18,13 @@
  * commit; a validation error rolls the whole transaction back, so the previous
  * state is restored by the engine rather than by a compensating file write.
  *
+ * Each reconcile also refreshes the node DISPLAY CACHE (`title`/`summary` on the
+ * manifest node): the injected `displayMeta` seam (SQLite `kb_memory_meta`) wins,
+ * then the document's front-matter title and a body-derived one-line summary,
+ * then a readable derived title. A `mem-<uuid>` file stem never becomes a title.
+ * The cache is derived presentation for the graph canvas; the memory documents
+ * and the meta authority are never rewritten from here.
+ *
  * The graph is lazy: the first access creates an empty, valid
  * `personal-memory/graph.rl` so "no memories yet" still has a graph home. A
  * pre-migration `graph.json` is migrated (idempotently, with a backup) before
@@ -54,6 +61,7 @@ import {
 } from './memoryStore.ts'
 import { parseSimpleYaml, stringifySimpleYaml, writeFileAtomic } from './memoryBindings.ts'
 import { isSafeMemorySlug } from './memoryTypes.ts'
+import { clipMemoryLine, firstMemorySentence, looksTechnicalMemoryValue } from './memoryDisplay.ts'
 
 /** Default memory tree folder inside a personal scope. */
 export const PERSONAL_MEMORY_FOLDER = '个人记忆图谱'
@@ -85,6 +93,14 @@ export interface MemoryGraphWriterOptions {
   graphId?: string
   /** Manifest `scope` string; defaults to `personal`. */
   scope?: string
+  /**
+   * Display authority seam: memory-root-relative path → title/summary from
+   * `kb_memory_meta` (display_title + entry_json). Injected by the Host so the
+   * manifest display cache shows the same title/one-line summary as the memory
+   * page. Absent (tests, offline CLI) the writer derives display from the
+   * document front matter and body instead.
+   */
+  displayMeta?: () => Promise<Map<string, { title?: string; summary?: string }>>
   now?: () => Date
 }
 
@@ -134,6 +150,90 @@ const isEmptyDocument = (name: string): boolean =>
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
+/** A trimmed non-empty string, or undefined. */
+const cleanDisplay = (value: string | undefined): string | undefined =>
+  typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+
+/**
+ * Split one memory document into its front-matter title/summary and clean body.
+ * The legacy layout prefixes the front matter with an H1 title and a
+ * `<!-- memory:entry -->` marker; skip those to find the block. The trigger /
+ * content field doubles as a one-line summary when the meta authority is absent.
+ */
+function splitMemoryDoc(text: string | undefined): { frontTitle?: string; frontSummary?: string; body: string } {
+  if (text === undefined) return { body: '' }
+  const lines = text.split('\n')
+  let start = 0
+  while (start < lines.length) {
+    const trimmed = (lines[start] ?? '').trim()
+    if (trimmed === '' || /^#{1,6}\s/u.test(trimmed) || /^<!--.*-->$/u.test(trimmed)) { start += 1; continue }
+    break
+  }
+  if ((lines[start] ?? '').trim() === '---') {
+    const closing = lines.findIndex((line, index) => index > start && line.trim() === '---')
+    if (closing > start) {
+      const front = parseSimpleYaml(lines.slice(start + 1, closing).join('\n'))
+      const str = (value: unknown): string | undefined =>
+        typeof value === 'string' && value.trim() !== '' ? value : undefined
+      return {
+        frontTitle: str(front.title) ?? str(front.displayTitle),
+        frontSummary: str(front.trigger) ?? str(front.statement) ?? str(front.solution) ?? str(front.value) ?? str(front.summary),
+        body: lines.slice(closing + 1).join('\n').trim(),
+      }
+    }
+  }
+  return { body: text.trim() }
+}
+
+/**
+ * A short readable title when neither meta nor front matter carries one.
+ * A `mem-<uuid>` file stem is an internal id, never a title: fall back to the
+ * body's first heading, then to the type directory's neutral label.
+ */
+function deriveDisplayTitle(body: string, rootRelPath: string): string {
+  const segments = rootRelPath.split('/')
+  const folder = segments[0] ?? ''
+  const stem = (segments[segments.length - 1] ?? '').replace(/\.md$/iu, '')
+  // `mem-`/`scene-` stems are internal ids at any length, never titles.
+  const internalStem = /^(?:mem|scene)-/iu.test(stem)
+  if (stem !== '' && !internalStem && !looksTechnicalMemoryValue(stem)) return clipMemoryLine(stem, 24)
+  const heading = /^#{1,6}\s+(.+)$/mu.exec(body)
+  if (heading !== null) return clipMemoryLine(heading[1] as string, 24)
+  const neutral: Record<string, string> = {
+    preference: '偏好记录',
+    lesson: '踩坑记录',
+    pitfall: '踩坑记录',
+    fact: '事实记录',
+  }
+  return neutral[folder] ?? '记忆片段'
+}
+
+/**
+ * The first content line of a body as a summary candidate: headings and the
+ * Sources section are skipped, a structured `field: value` projection line
+ * contributes its value, and a bullet contributes its text.
+ */
+function bodyPreviewLine(body: string): string {
+  const lines = body.split('\n')
+    .map(line => line.trim())
+    .filter(line => line !== '' && !line.startsWith('## Sources')
+      && !line.startsWith('<!--') && line !== '---')
+  // The structured projection leads with label/key lines; the content field
+  // (statement/solution/value/summary) is the sentence a reader wants.
+  for (const line of lines) {
+    const preferred = /^(?:statement|solution|value|summary):\s*(.+)$/u.exec(line)
+    if (preferred !== null) return preferred[1] as string
+  }
+  for (const line of lines) {
+    if (/^#{1,6}\s/u.test(line)) continue
+    if (/^[-*]\s/u.test(line)) return line.replace(/^[-*]\s+/u, '')
+    const field = /^[A-Za-z][A-Za-z ]*:\s*(.+)$/u.exec(line)
+    if (field !== null) return field[1] as string
+    return line
+  }
+  return ''
+}
+
 /** Keep only manifest nodes under one memory root. */
 const isUnder = (path: string, folder: string): boolean => path === folder || path.startsWith(`${folder}/`)
 
@@ -150,6 +250,7 @@ export class MemoryGraphWriter {
   private readonly graphId: string
   private readonly scope: string
   private readonly clock: () => Date
+  private readonly displayMeta: (() => Promise<Map<string, { title?: string; summary?: string }>>) | undefined
 
   constructor(options: MemoryGraphWriterOptions) {
     if (typeof options.scopeRoot !== 'string' || options.scopeRoot.trim() === '') {
@@ -172,6 +273,7 @@ export class MemoryGraphWriter {
     this.graphId = graphId
     this.scope = scope
     this.clock = options.now ?? ((): Date => new Date())
+    this.displayMeta = options.displayMeta
   }
 
   /** Absolute `.graphs/<graphId>` directory owned by this writer. */
@@ -473,21 +575,32 @@ export class MemoryGraphWriter {
     const usedIds = new Map<string, string>()
     for (const node of [...externalNodes, ...existingMemoryNodes.values()]) usedIds.set(node.id, node.path)
 
+    // Display authority: one meta read per reconcile; a meta failure degrades to
+    // file-derived display instead of blocking the topology sync.
+    let displayMeta = new Map<string, { title?: string; summary?: string }>()
+    if (this.displayMeta !== undefined) {
+      try {
+        displayMeta = await this.displayMeta()
+      } catch {
+        displayMeta = new Map()
+      }
+    }
+
     const memoryNodes: GraphManifestNode[] = []
     for (const path of [...desiredMemoryPaths].sort()) {
       const existing = existingMemoryNodes.get(path)
-      if (existing !== undefined) {
-        memoryNodes.push(existing)
-        continue
+      let id = existing?.id
+      if (id === undefined) {
+        id = nodeIdFor(path)
+        let suffix = 2
+        while (usedIds.has(id) && usedIds.get(id) !== path) {
+          id = `${nodeIdFor(path)}-${String(suffix)}`
+          suffix += 1
+        }
+        usedIds.set(id, path)
       }
-      let id = nodeIdFor(path)
-      let suffix = 2
-      while (usedIds.has(id) && usedIds.get(id) !== path) {
-        id = `${nodeIdFor(path)}-${String(suffix)}`
-        suffix += 1
-      }
-      usedIds.set(id, path)
-      memoryNodes.push({ id, path })
+      const display = await this.nodeDisplay(path, displayMeta)
+      memoryNodes.push({ id, path, ...display })
     }
 
     const nodes = [...externalNodes, ...memoryNodes].sort((left, right) => (
@@ -553,6 +666,32 @@ export class MemoryGraphWriter {
     } catch (error) {
       if (error instanceof GraphLoadError && error.code === 'manifest-missing') return undefined
       throw error
+    }
+  }
+
+  /**
+   * One node's display cache: meta title/summary win; else the document's front
+   * matter title and a body-derived one-line summary; else a readable derived
+   * title. A `mem-<uuid>` stem never becomes the title.
+   */
+  private async nodeDisplay(
+    path: string,
+    meta: Map<string, { title?: string; summary?: string }>,
+  ): Promise<{ title?: string; summary?: string }> {
+    const rootRel = path.slice(this.memoryRoot.length + 1)
+    const fromMeta = meta.get(rootRel)
+    const metaTitle = cleanDisplay(fromMeta?.title)
+    const metaSummary = cleanDisplay(fromMeta?.summary)
+    if (metaTitle !== undefined && metaSummary !== undefined) {
+      return { title: metaTitle, summary: metaSummary }
+    }
+    const text = await readFileSafe(join(this.scopeRoot, ...path.split('/')))
+    const { frontTitle, frontSummary, body } = splitMemoryDoc(text)
+    const title = metaTitle ?? cleanDisplay(frontTitle) ?? deriveDisplayTitle(body, rootRel)
+    const summary = metaSummary ?? firstMemorySentence(cleanDisplay(frontSummary) ?? bodyPreviewLine(body))
+    return {
+      title,
+      ...(summary === '' ? {} : { summary }),
     }
   }
 
