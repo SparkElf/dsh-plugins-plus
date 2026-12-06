@@ -101,7 +101,7 @@ export const PWA_INSTALL_SOURCE = `/* DSH mobile bridge PWA install guide. */
       steps = (safari ? '' : '请先在 Safari 中打开本页，然后：\\n') + '1. 点 Safari 底部「分享」按钮（方框向上箭头）\\n2. 选择「添加到主屏幕」\\n3. 点右上角「添加」，即可像 App 一样打开'
     } else if (kind === 'android') {
       title = '安装应用'
-      steps = '1. 点浏览器右上角 ⋮ 菜单\\n2. 选择「安装应用」或「添加到主屏幕」\\n3. 确认安装，即可像 App 一样打开'
+      steps = '1. 点浏览器右上角 ⋮（三个点）菜单\\n2. 选择「安装应用」或「添加到主屏幕」\\n3. 确认安装，即可像 App 一样打开'
     } else {
       steps = '当前浏览器暂不支持一键安装。\\n请用 Chrome（Android）或 Safari（iPhone/iPad）打开本页，\\n再点「安装到主屏幕」按钮。'
     }
