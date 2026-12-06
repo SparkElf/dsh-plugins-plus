@@ -65,6 +65,8 @@ describe('data-insight skill registration', () => {
       resourceBase: { kind: 'directory', path: SKILL_ROOT },
     })
     expect(String(candidate!.locator)).toContain('skills/data-insight-analysis/SKILL.md')
+    // The skill center opens a provider skill's detail from this absolute path.
+    expect(candidate!.path).toBe(SKILL_FILE)
     expect(String(candidate!.description)).toContain('归因诊断')
   })
 
