@@ -20,9 +20,9 @@ if (packed === undefined || !Array.isArray(packed.files)) {
 }
 const files = new Set(packed.files.map(entry => entry.path))
 for (const path of [
-  'LICENSE', 'README.md', 'cordis.patch.yml', 'package.json',
-  'lib/index.js', 'lib/invariant.js', 'lib/bin.js',
-  'lib/types/index.d.ts', 'lib/types/invariant.d.ts', 'lib/types/bin.d.ts',
+  'LICENSE', 'README.md', 'package.json',
+  'lib/bin.js',
+  'lib/types/bin.d.ts',
   'runtime/bin.mjs', 'runtime/client.mjs', 'runtime/manifest.mjs', 'runtime/supervisor.mjs',
   'progress/index.html', 'progress/app.js', 'progress/styles.css',
 ]) assert.equal(files.has(path), true, 'missing packed file: ' + path)

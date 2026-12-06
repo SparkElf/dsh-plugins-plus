@@ -1,15 +1,13 @@
 /** Out-of-process owner for one materialized Plus Web runtime. */
 
 import { spawn } from 'node:child_process'
-import { closeSync, existsSync, openSync, readFileSync, writeSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, openSync, writeSync } from 'node:fs'
 import { mkdir, unlink } from 'node:fs/promises'
 import { createServer, connect } from 'node:net'
 import { dirname, join } from 'node:path'
 import { decodeProcessOutput } from './process-output-encoding.mjs'
 import { readSupervisorManifest, writeSupervisorManifest } from './manifest.mjs'
 import { startProgressServer } from './progress-server.mjs'
-
-const RECOVERY_PATH = '/api/plus-supervisor/recovery'
 
 /** How many times a Web child that keeps exiting is restarted before the Supervisor stops trying. */
 const MAX_RESPAWN_ATTEMPTS = 5
@@ -197,20 +195,6 @@ class RuntimeSupervisor {
     }
   }
 
-  async waitForRecoveryEntry(child) {
-    for (;;) {
-      if (child.exitCode !== null || child.signalCode !== null) throw new Error('Harness Web exited before Session recovery became available')
-      const response = await fetch('http://127.0.0.1:' + String(this.manifest.port) + RECOVERY_PATH, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ operation: 'capture' }),
-      })
-      await response.arrayBuffer()
-      if (response.ok) return
-      await new Promise(resolve => setTimeout(resolve, 200))
-    }
-  }
-
   async startWeb() {
     if (this.web !== undefined) return
     this.announce('start.checkingPort')
@@ -244,7 +228,6 @@ class RuntimeSupervisor {
       this.scheduleRespawn()
     })
     await this.waitForPort(child)
-    await this.waitForRecoveryEntry(child)
     this.running = true
     this.respawnAttempts = 0
     this.announce('ready.listening', { port: this.manifest.port })
@@ -337,35 +320,6 @@ class RuntimeSupervisor {
     this.announce('build.complete')
   }
 
-  async recoveryRequest(payload) {
-    const response = await fetch('http://127.0.0.1:' + String(this.manifest.port) + RECOVERY_PATH, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    })
-    const result = await response.json()
-    if (!response.ok) throw new Error('Session recovery endpoint returned HTTP ' + String(response.status) + ': ' + String(result.error ?? 'unknown error'))
-    return result
-  }
-
-  async captureRunningSessions() {
-    const result = await this.recoveryRequest({ operation: 'capture' })
-    this.announce('restart.sessionsCaptured', { count: result.sessionIds.length })
-    return result.sessionIds
-  }
-
-  async recoverSessions(sessionIds) {
-    if (sessionIds.length === 0) return { recovered: [], failed: [] }
-    this.announce('restart.recoveringSessions', { count: sessionIds.length })
-    const result = await this.recoveryRequest({ operation: 'recover', sessionIds })
-    this.announce('restart.sessionsRecovered', {
-      recovered: result.recovered.length,
-      failed: result.failed.length,
-    })
-    return result
-  }
-
-  /** build完成后才捕获最终running集合，随后按stop、start、recover顺序完成同一次restart。 */
   /**
    * Adopt the manifest on disk, then restart Web onto whatever it names.
    *
@@ -373,7 +327,8 @@ class RuntimeSupervisor {
    * operation uses, so a mirror switch that edits the file is invisible to a running
    * Supervisor. This is the command that makes the file authoritative again: it
    * re-reads the runtime block, adopts the new mirror, and restarts Web against it in
-   * one operation, with the same Session capture and recovery a restart performs.
+   * one operation. Session continuation after the restart is owned by the Web profile's
+   * session-auto-resume bundle, not by this process.
    *
    * @returns the status after the new Web is listening.
    */
@@ -396,20 +351,13 @@ class RuntimeSupervisor {
     const previousArgs0 = previousRuntime.args[0]
     const nextArgs0 = runtime.runtime.args[0]
     this.announce('reload.adopting', { from: previousArgs0, to: nextArgs0 })
-    const wasRunning = this.running || await this.portOpen()
-    const sessionIds = wasRunning ? await this.captureRunningSessions() : []
     await this.stop()
     // Adopt the whole manifest so dshHome, port, and the build spec follow the file too.
     this.manifest = runtime
     this.socketPath = pipePath(this.manifest.socketPath)
     this.recordedWebPid = Number.isInteger(this.manifest.webPid) ? this.manifest.webPid : undefined
     await this.startWeb()
-    const recovery = await this.recoverSessions(sessionIds)
-    this.announce('reload.complete', {
-      runtime: nextArgs0,
-      recovered: recovery.recovered.length,
-      failed: recovery.failed.length,
-    })
+    this.announce('reload.complete', { runtime: nextArgs0 })
     return this.status()
   }
 
@@ -417,14 +365,9 @@ class RuntimeSupervisor {
     const wasRunning = this.running || await this.portOpen()
     this.announce(rebuild ? 'restart.preparingBuild' : 'restart.preparing')
     if (rebuild) await this.build()
-    const sessionIds = wasRunning ? await this.captureRunningSessions() : []
     await this.stop()
     if (wasRunning || rebuild) await this.startWeb()
-    const recovery = await this.recoverSessions(sessionIds)
-    this.announce('restart.complete', {
-      recovered: recovery.recovered.length,
-      failed: recovery.failed.length,
-    })
+    this.announce('restart.complete')
     return this.status()
   }
 
@@ -519,20 +462,6 @@ class RuntimeSupervisor {
     })
   }
 
-  recoveryPendingPath() {
-    return join(this.manifest.dshHome, 'supervisor', 'recovery-pending.json')
-  }
-
-  /** Recover sessions captured by a previous daemon shutdown (systemctl restart etc.). */
-  async recoverPendingSessions() {
-    const pending = this.recoveryPendingPath()
-    if (!existsSync(pending)) return
-    let ids = []
-    try { ids = JSON.parse(readFileSync(pending, 'utf8')).sessionIds ?? [] } catch {}
-    try { await unlink(pending) } catch {}
-    if (ids.length > 0) await this.recoverSessions(ids)
-  }
-
   close() {
     if (this.closing !== undefined) return this.closing
     this.closing = (async () => {
@@ -546,15 +475,6 @@ class RuntimeSupervisor {
       this.buildProcess = undefined
       this.cancelRespawn()
       if (build !== undefined) await this.stopProcess(build)
-      // Capture live sessions BEFORE tearing the web down so any daemon shutdown
-      // (systemctl restart / SIGTERM) recovers them on next start. systemctl manages
-      // the daemon, not the web; the daemon owns session recovery across its restarts.
-      if (this.running || await this.portOpen()) {
-        try {
-          const ids = await this.captureRunningSessions()
-          writeFileSync(this.recoveryPendingPath(), JSON.stringify({ sessionIds: ids }))
-        } catch {}
-      }
       await this.stop()
       if (this.logHandle !== undefined) closeSync(this.logHandle)
       await new Promise(resolve => this.server?.close(() => resolve()))
@@ -573,7 +493,6 @@ export async function runSupervisor(manifestPath) {
   const supervisor = new RuntimeSupervisor(manifestPath)
   await supervisor.listen()
   if (!supervisor.running) await supervisor.startWeb()
-  await supervisor.recoverPendingSessions()
   const close = () => {
     void supervisor.close()
       .catch(error => { console.error('[plus-supervisor] shutdown failed', error) })
