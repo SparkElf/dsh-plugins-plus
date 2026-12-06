@@ -45,35 +45,94 @@ export const PWA_MANIFEST = JSON.stringify({
   ],
 })
 
-/** One-tap install guide: captures beforeinstallprompt; iOS gets a share-sheet hint once. */
+/**
+ * Always-visible install entry for the paired phone view: the floating button
+ * shows on every relayed page without waiting for Chrome's engagement-gated
+ * beforeinstallprompt. A captured prompt installs in one tap; otherwise the
+ * button opens per-browser manual steps (iOS share sheet / Android ⋮ menu /
+ * switch-browser advice). Installing hides the button and persists a flag so
+ * it never returns; standalone display mode is hidden from the first load.
+ */
 export const PWA_INSTALL_SOURCE = `/* DSH mobile bridge PWA install guide. */
 (function () {
-  if (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone) return
+  var INSTALLED_KEY = 'dsh-bridge-pwa-installed'
+  function isInstalled() {
+    try { if (localStorage.getItem(INSTALLED_KEY) === '1') return true } catch (err) {}
+    return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true
+  }
+  if (isInstalled()) return
   var deferred = null
   var btn = null
+  function hideBtn() { if (btn) { btn.remove(); btn = null } }
   function ensureBtn() {
     if (btn) return btn
+    if (isInstalled()) return null
     btn = document.createElement('button')
+    btn.id = 'dsh-pwa-install-btn'
     btn.textContent = '安装到主屏幕'
     btn.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:99999;height:44px;padding:0 22px;border:0;border-radius:22px;background:#405de6;color:#fff;font:600 14px system-ui,sans-serif;box-shadow:0 6px 24px rgba(64,93,230,.4)'
     btn.onclick = function () {
-      if (deferred) { deferred.prompt(); deferred.userChoice.then(function () { deferred = null; if (btn) { btn.remove(); btn = null } }) }
-      else showIos()
+      if (deferred) {
+        var promptEvent = deferred
+        deferred = null
+        promptEvent.prompt()
+        promptEvent.userChoice.then(function (choice) { if (choice && choice.outcome === 'accepted') hideBtn() })
+        return
+      }
+      showGuide()
     }
     document.body.appendChild(btn)
     return btn
   }
-  function showIos() {
+  function guideKind() {
+    var ua = navigator.userAgent || ''
+    if (/iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return 'ios'
+    if (/android/i.test(ua) && /chrome\\//i.test(ua)) return 'android'
+    return 'other'
+  }
+  function showGuide() {
+    var kind = guideKind()
+    var ua = navigator.userAgent || ''
+    var title = '安装到主屏幕'
+    var steps
+    if (kind === 'ios') {
+      title = '添加到主屏幕'
+      var safari = /safari/i.test(ua) && !/crios|fxios|edgios/i.test(ua)
+      steps = (safari ? '' : '请先在 Safari 中打开本页，然后：\\n') + '1. 点 Safari 底部「分享」按钮（方框向上箭头）\\n2. 选择「添加到主屏幕」\\n3. 点右上角「添加」，即可像 App 一样打开'
+    } else if (kind === 'android') {
+      title = '安装应用'
+      steps = '1. 点浏览器右上角 ⋮ 菜单\\n2. 选择「安装应用」或「添加到主屏幕」\\n3. 确认安装，即可像 App 一样打开'
+    } else {
+      steps = '当前浏览器暂不支持一键安装。\\n请用 Chrome（Android）或 Safari（iPhone/iPad）打开本页，\\n再点「安装到主屏幕」按钮。'
+    }
     var ov = document.createElement('div')
+    ov.id = 'dsh-pwa-guide'
     ov.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(13,16,21,.92);color:#f4f7fb;display:grid;place-items:center;font:14px/1.7 system-ui,sans-serif;text-align:center;padding:24px'
-    ov.innerHTML = '<div><p style="font-size:16px;font-weight:650">添加到主屏幕</p><p>点 Safari 底部「分享」按钮，<br>选择「添加到主屏幕」，即可像 App 一样打开。</p><button style="margin-top:18px;height:40px;padding:0 20px;border:0;border-radius:20px;background:#405de6;color:#fff">知道了</button></div>'
-    ov.querySelector('button').onclick = function () { ov.remove(); localStorage.setItem('dsh-bridge-pwa-ios-hint', '1') }
+    var card = document.createElement('div')
+    var heading = document.createElement('p')
+    heading.style.cssText = 'font-size:16px;font-weight:650;margin:0 0 10px'
+    heading.textContent = title
+    var body = document.createElement('p')
+    body.style.cssText = 'margin:0;white-space:pre-line'
+    body.textContent = steps
+    var ok = document.createElement('button')
+    ok.textContent = '知道了'
+    ok.style.cssText = 'margin-top:18px;height:40px;padding:0 20px;border:0;border-radius:20px;background:#405de6;color:#fff;font:600 14px system-ui,sans-serif'
+    ok.onclick = function () { ov.remove() }
+    card.appendChild(heading)
+    card.appendChild(body)
+    card.appendChild(ok)
+    ov.appendChild(card)
     document.body.appendChild(ov)
   }
   window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferred = e; ensureBtn() })
-  window.addEventListener('appinstalled', function () { if (btn) { btn.remove(); btn = null } deferred = null })
-  var ios = /iphone|ipad|ipod/i.test(navigator.userAgent) && /safari/i.test(navigator.userAgent)
-  if (ios && !localStorage.getItem('dsh-bridge-pwa-ios-hint')) setTimeout(function () { ensureBtn(); showIos() }, 2500)
+  window.addEventListener('appinstalled', function () {
+    try { localStorage.setItem(INSTALLED_KEY, '1') } catch (err) {}
+    deferred = null
+    hideBtn()
+  })
+  if (document.body) ensureBtn()
+  else document.addEventListener('DOMContentLoaded', function () { ensureBtn() })
 })()
 `
 
