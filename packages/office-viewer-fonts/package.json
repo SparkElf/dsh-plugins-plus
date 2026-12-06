@@ -1,6 +1,6 @@
 {
   "name": "@sparkelf/dsh-office-viewer-fonts",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Office and Chinese government font assets for Better Sidebar Office Viewer.",
   "type": "module",
   "main": "./lib/index.js",
