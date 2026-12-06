@@ -68,6 +68,23 @@ async function taskkillTree(spec, environment, pid) {
   await run({ command: 'taskkill', args: ['/PID', String(pid), '/T'], cwd: spec.cwd }, environment)
 }
 
+/**
+ * Resolve the platform command and arguments that list the configured port's listeners.
+ *
+ * Linux filters `ss` to the port so the output stays within the shared `run()` helper's
+ * 16 KiB tail. An unfiltered `ss -ltnp` table on a busy host exceeds that tail, and the
+ * port's LISTEN line — emitted before the tail — is dropped, leaving the owner
+ * unidentifiable so `releaseExternalPort` mistakes a live listener for an orphan.
+ * @param platform - The `process.platform` value selecting the query tool.
+ * @param port - The configured listening port.
+ * @returns The command name and its arguments.
+ */
+export function portQuery(platform, port) {
+  if (platform === 'win32') return { command: 'netstat', args: ['-ano', '-p', 'tcp'] }
+  if (platform === 'darwin') return { command: 'lsof', args: ['-nP', '-iTCP:' + String(port), '-sTCP:LISTEN', '-t'] }
+  return { command: 'ss', args: ['-ltnp', 'sport', '=', ':' + String(port)] }
+}
+
 /** 单个process持有完整runtime lifecycle；每条command结算后才接收下一条。 */
 class RuntimeSupervisor {
   constructor(manifestPath) {
@@ -145,12 +162,7 @@ class RuntimeSupervisor {
   }
 
   async portPids() {
-    const args = process.platform === 'win32'
-      ? ['-ano', '-p', 'tcp']
-      : process.platform === 'darwin'
-        ? ['-nP', '-iTCP:' + String(this.manifest.port), '-sTCP:LISTEN', '-t']
-        : ['-ltnp']
-    const command = process.platform === 'win32' ? 'netstat' : process.platform === 'darwin' ? 'lsof' : 'ss'
+    const { command, args } = portQuery(process.platform, this.manifest.port)
     const output = await run({ command, args, cwd: this.manifest.runtime.cwd }, this.environment())
     if (process.platform === 'darwin') return output.split(/\s+/u).map(Number).filter(Number.isInteger)
     if (process.platform === 'win32') {
