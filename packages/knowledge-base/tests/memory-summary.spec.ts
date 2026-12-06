@@ -53,4 +53,14 @@ describe('memoryEntrySummary', () => {
     const entry: AnyMemoryEntry = { ...base, type: 'episodic', summary: '', body: '正文首句。其余。' }
     expect(memoryEntrySummary(entry)).toBe('正文首句。')
   })
+
+  it('uses the SOP trigger as the one-liner, not the numbered steps', () => {
+    const entry: AnyMemoryEntry = {
+      ...base, type: 'sop', slug: 'fanout-demo', title: '收口协议', status: 'draft', version: 1,
+      trigger: 'fan-out 子任务超范围扩面。第二句。',
+      steps: ['派发时声明范围边界', '收到收口指令立即停止'],
+    }
+    // The numbered steps ("1. …") must not cut the summary at the "1." marker.
+    expect(memoryEntrySummary(entry)).toBe('fan-out 子任务超范围扩面。')
+  })
 })

@@ -115,7 +115,12 @@ export function firstMemorySentence(value: string, max = MEMORY_SUMMARY_MAX_CHAR
  */
 export function memoryEntrySummary(entry: AnyMemoryEntry): string {
   entry = normalizedEntry(entry)
-  const content = memoryEntryContent(entry)
+  // A SOP's one-liner is its trigger (the condition that fires it). The numbered
+  // steps projection ("1. …") would otherwise cut at the "1." list marker, since
+  // a period followed by a space reads as a sentence terminator.
+  const content = entry.type === 'sop'
+    ? (entry.trigger || entry.steps[0] || entry.title)
+    : memoryEntryContent(entry)
   const body = typeof entry.body === 'string' ? entry.body : ''
   return firstMemorySentence(content.trim() !== '' ? content : body)
 }
