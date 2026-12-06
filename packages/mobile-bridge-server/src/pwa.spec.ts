@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { webcrypto } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { createBridgeServer } from './server.ts'
 import { UserStore } from './store.ts'
-import { CLIENT_SOURCE, PWA_HEAD, PWA_INSTALL_SOURCE, SW_SOURCE } from './phone.ts'
+import { CLIENT_SOURCE, PWA_HEAD, PWA_INSTALL_SOURCE, SOCKET_CLIENT_SOURCE, SW_SOURCE } from './phone.ts'
 import { Script, createContext } from 'node:vm'
 
 const open: Array<{ close: () => void }> = []
@@ -82,7 +83,7 @@ type StubElement = {
   style: { cssText: string }
   children: StubElement[]
   parent: StubElement | null
-  onclick: (() => void) | null
+  onclick: ((event?: { target?: StubElement; stopPropagation?: () => void }) => void) | null
   appendChild(child: StubElement): StubElement
   remove(): void
 }
@@ -114,11 +115,12 @@ const UA = {
 }
 
 /** Run the real install guide in a vm with a stub DOM; returns observation handles. */
-function runInstallGuide(opts: { ua: string; standalone?: boolean; iosStandalone?: boolean; installed?: boolean; touchPoints?: number; bodyReady?: boolean }) {
+function runInstallGuide(opts: { ua: string; standalone?: boolean; iosStandalone?: boolean; installed?: boolean; dismissed?: boolean; touchPoints?: number; bodyReady?: boolean }) {
   const windowListeners = new Map<string, Array<(event: unknown) => void>>()
   const docListeners = new Map<string, Array<() => void>>()
   const storage = new Map<string, string>()
   if (opts.installed) storage.set('dsh-bridge-pwa-installed', '1')
+  if (opts.dismissed) storage.set('dsh-bridge-pwa-dismissed', '1')
   const body = makeElement('body')
   const doc = {
     body: opts.bodyReady === false ? null : body,
@@ -154,6 +156,7 @@ function runInstallGuide(opts: { ua: string; standalone?: boolean; iosStandalone
     fire: (name: string, event: unknown) => { for (const fn of windowListeners.get(name) ?? []) fn(event) },
     domReady: () => { doc.body = body; for (const fn of docListeners.get('DOMContentLoaded') ?? []) fn() },
     findBtn: () => body.children.find(child => child.id === 'dsh-pwa-install-btn'),
+    findClose: () => body.children.find(child => child.id === 'dsh-pwa-install-close'),
     findGuide: () => body.children.find(child => child.id === 'dsh-pwa-guide'),
     guideText: () => { const guide = body.children.find(child => child.id === 'dsh-pwa-guide'); return guide ? textOf(guide) : '' },
   }
@@ -217,7 +220,7 @@ describe('PWA install entry behavior (vm)', () => {
     expect(text).toContain('Safari')
   })
 
-  it('知道了 closes the guidance overlay', () => {
+  it('知道了 closes the overlay AND dismisses the floating entry persistently', () => {
     const guide = runInstallGuide({ ua: UA.desktopFirefox })
     guide.findBtn()?.onclick?.()
     const overlay = guide.findGuide()
@@ -225,7 +228,72 @@ describe('PWA install entry behavior (vm)', () => {
     const ok = overlay?.children[0]?.children.find(child => child.tagName === 'button')
     ok?.onclick?.()
     expect(guide.findGuide()).toBeUndefined()
+    expect(guide.findBtn()).toBeUndefined()
+    expect(guide.findClose()).toBeUndefined()
+    expect(guide.storage.get('dsh-bridge-pwa-dismissed')).toBe('1')
+  })
+
+  it('a persisted dismissed flag hides the entry on later loads', () => {
+    const guide = runInstallGuide({ ua: UA.androidChrome, dismissed: true })
+    expect(guide.findBtn()).toBeUndefined()
+    expect(guide.findClose()).toBeUndefined()
+  })
+
+  it('after dismissal a later beforeinstallprompt does not recreate the button', () => {
+    const guide = runInstallGuide({ ua: UA.androidChrome })
+    guide.findBtn()?.onclick?.()
+    guide.findGuide()?.children[0]?.children.find(child => child.tagName === 'button')?.onclick?.()
+    expect(guide.findBtn()).toBeUndefined()
+    guide.fire('beforeinstallprompt', { preventDefault: () => {}, prompt: () => {}, userChoice: Promise.resolve({ outcome: 'accepted' }) })
+    expect(guide.findBtn()).toBeUndefined()
+    expect(guide.findGuide()).toBeUndefined()
+  })
+
+  it('after dismissal DOMContentLoaded does not recreate the button', () => {
+    const guide = runInstallGuide({ ua: UA.androidChrome, dismissed: true, bodyReady: false })
+    guide.domReady()
+    expect(guide.findBtn()).toBeUndefined()
+  })
+
+  it('the × close affordance dismisses the entry without opening the guide', () => {
+    const guide = runInstallGuide({ ua: UA.androidChrome })
+    const close = guide.findClose()
+    expect(close).toBeDefined()
+    expect(close?.textContent).toBe('×')
+    close?.onclick?.({ stopPropagation: () => {} })
+    expect(guide.findBtn()).toBeUndefined()
+    expect(guide.findClose()).toBeUndefined()
+    expect(guide.findGuide()).toBeUndefined()
+    expect(guide.storage.get('dsh-bridge-pwa-dismissed')).toBe('1')
+  })
+
+  it('clicking the overlay backdrop dismisses the entry', () => {
+    const guide = runInstallGuide({ ua: UA.androidChrome })
+    guide.findBtn()?.onclick?.()
+    const overlay = guide.findGuide()
+    expect(overlay).toBeDefined()
+    overlay?.onclick?.({ target: overlay })
+    expect(guide.findGuide()).toBeUndefined()
+    expect(guide.findBtn()).toBeUndefined()
+    expect(guide.storage.get('dsh-bridge-pwa-dismissed')).toBe('1')
+  })
+
+  it('clicking inside the guide card does not dismiss', () => {
+    const guide = runInstallGuide({ ua: UA.androidChrome })
+    guide.findBtn()?.onclick?.()
+    const overlay = guide.findGuide()
+    const card = overlay?.children[0]
+    overlay?.onclick?.({ target: card })
+    expect(guide.findGuide()).toBeDefined()
     expect(guide.findBtn()).toBeDefined()
+    expect(guide.storage.get('dsh-bridge-pwa-dismissed')).toBeUndefined()
+  })
+
+  it('the guide says installation stays available from the browser menu', () => {
+    const guide = runInstallGuide({ ua: UA.androidChrome })
+    guide.findBtn()?.onclick?.()
+    expect(guide.guideText()).toContain('浏览器菜单')
+    expect(guide.guideText()).toContain('不再显示此按钮')
   })
 
   it('standalone display mode hides the entry entirely', () => {
@@ -258,6 +326,7 @@ describe('PWA install entry behavior (vm)', () => {
     expect(guide.findGuide()).toBeUndefined()
     await flush()
     expect(guide.findBtn()).toBeUndefined()
+    expect(guide.storage.get('dsh-bridge-pwa-installed')).toBe('1')
   })
 
   it('a dismissed prompt keeps the button for a retry', async () => {
@@ -280,5 +349,380 @@ describe('PWA install entry behavior (vm)', () => {
     expect(guide.storage.get('dsh-bridge-pwa-installed')).toBe('1')
     const reload = runInstallGuide({ ua: UA.androidChrome, installed: true })
     expect(reload.findBtn()).toBeUndefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Service-worker decrypted-asset CacheStorage behavior (vm).
+// The SW is run verbatim against a mock CacheStorage + auto-opening WebSocket;
+// the test plays the blind relay peer, decrypting each request frame and
+// encrypting a response frame with the same pair key the SW derives.
+// ---------------------------------------------------------------------------
+
+const te = new TextEncoder()
+const td = new TextDecoder()
+function toB64(bytes: Uint8Array): string { let s = ''; for (const b of bytes) s += String.fromCharCode(b); return btoa(s) }
+function fromB64(value: string): Uint8Array { const raw = atob(value); const out = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i); return out }
+async function peerKey(pair: { k?: string; s: string }): Promise<CryptoKey> {
+  const material = await webcrypto.subtle.importKey('raw', te.encode('dsh-mobile-bridge/v1:' + (pair.k ?? '') + ':' + pair.s), 'HKDF', false, ['deriveKey'])
+  return webcrypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: te.encode('dsh-mobile-bridge'), info: new Uint8Array(0) }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+}
+async function peerEncrypt(key: CryptoKey, value: unknown): Promise<string> {
+  const nonce = webcrypto.getRandomValues(new Uint8Array(12))
+  const ct = await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, te.encode(JSON.stringify(value)))
+  const out = new Uint8Array(12 + ct.byteLength); out.set(nonce, 0); out.set(new Uint8Array(ct), 12)
+  return toB64(out)
+}
+async function peerDecrypt(key: CryptoKey, blob: string): Promise<any> {
+  const raw = fromB64(blob)
+  const pt = await webcrypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, key, raw.slice(12))
+  return JSON.parse(td.decode(pt))
+}
+async function bucketName(pair: { k?: string; s: string }): Promise<string> {
+  const digest = await webcrypto.subtle.digest('SHA-256', te.encode('dsh-mobile-bridge/assets/v1:' + (pair.k ?? '') + ':' + pair.s))
+  return 'dshmb-assets-' + Array.from(new Uint8Array(digest)).slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('')
+}
+const textFrame = (text: string, type = 'text/javascript') => ({ status: 200, headers: { 'content-type': type }, body: toB64(te.encode(text)) })
+
+type SwSocket = { url: string; sent: string[]; onopen: (() => void) | null; onerror: (() => void) | null; onclose: ((event: { code: number }) => void) | null; onmessage: ((event: { data: string }) => void) | null; send(data: string): void; close(code?: number, reason?: string): void }
+type SwEnv = ReturnType<typeof makeSwEnv>
+
+function makeSwEnv() {
+  const stores = new Map<string, Map<string, Response>>()
+  const cacheLog = { put: [] as Array<{ name: string; key: string }>, deleted: [] as string[], opened: [] as string[] }
+  const caches = {
+    async open(name: string) {
+      cacheLog.opened.push(name)
+      if (!stores.has(name)) stores.set(name, new Map())
+      const store = stores.get(name)!
+      return {
+        async match(key: string) { const hit = store.get(key); return hit ? hit.clone() : undefined },
+        async put(key: string, response: Response) { store.set(key, response.clone()); cacheLog.put.push({ name, key }) },
+      }
+    },
+    async keys() { return [...stores.keys()] },
+    async delete(name: string) { cacheLog.deleted.push(name); return stores.delete(name) },
+  }
+  const handlers: Record<string, Array<(event: any) => void>> = {}
+  const sockets: SwSocket[] = []
+  const frames: Array<{ socket: SwSocket; data: string }> = []
+  const errors: string[] = []
+  const timers = new Map<number, { fn: () => void; ms: number }>()
+  let timerSeq = 0
+  const fakeSetTimeout = (fn: () => void, ms: number) => { const id = ++timerSeq; timers.set(id, { fn, ms }); return id }
+  const fakeClearTimeout = (id: number) => { timers.delete(id) }
+  const env = {
+    stores, cacheLog, sockets, frames, errors, handlers, timers,
+    pair: { k: 'passphrase', s: 'pair-secret-A' } as { k?: string; s: string; streamOpenTimeoutMs?: number },
+    sentCount: () => frames.length,
+    lastSocket: () => sockets[sockets.length - 1],
+    fire: (name: string, event: any) => { for (const fn of handlers[name] ?? []) fn(event) },
+    sandbox: null as any,
+  }
+  class FakeWebSocket implements SwSocket {
+    url: string
+    sent: string[] = []
+    onopen: (() => void) | null = null
+    onerror: (() => void) | null = null
+    onclose: ((event: { code: number }) => void) | null = null
+    onmessage: ((event: { data: string }) => void) | null = null
+    constructor(url: string) { this.url = url; sockets.push(this); queueMicrotask(() => this.onopen?.()) }
+    send(data: string) { this.sent.push(data); frames.push({ socket: this, data }) }
+    close(code?: number) { this.onclose?.({ code: code ?? 1000 }) }
+  }
+  const selfStub = {
+    addEventListener: (name: string, fn: (event: any) => void) => { (handlers[name] ??= []).push(fn) },
+    skipWaiting: () => {},
+    clients: { claim: async () => {}, matchAll: async () => [] },
+  }
+  const sandbox: any = {
+    URL, Headers, Response, Request, TextEncoder, TextDecoder, Blob, Uint8Array, ArrayBuffer, ReadableStream, DecompressionStream,
+    crypto: webcrypto, btoa, atob, setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout, queueMicrotask,
+    WebSocket: FakeWebSocket, caches, self: selfStub, location: { origin: 'https://relay.example' },
+    console: { error: (...a: unknown[]) => errors.push(a.map(String).join(' ')), info: () => {}, log: () => {}, warn: () => {} },
+  }
+  createContext(sandbox)
+  new Script(SW_SOURCE).runInContext(sandbox)
+  env.sandbox = sandbox
+  return env
+}
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+
+async function swPair(env: SwEnv, pair: { k?: string; s: string; streamOpenTimeoutMs?: number }) {
+  env.pair = pair
+  const waits: Array<Promise<unknown>> = []
+  const ready: unknown[] = []
+  env.fire('message', { data: { type: 'pair', pair }, ports: [{ postMessage: (m: unknown) => ready.push(m) }], waitUntil: (p: Promise<unknown>) => waits.push(p) })
+  await Promise.all(waits)
+  return ready
+}
+
+function swRequest(url: string, opts: { method?: string; accept?: string; mode?: string; cache?: string; range?: string } = {}) {
+  const headers = new Headers({ accept: opts.accept ?? '*/*' })
+  if (opts.range) headers.set('range', opts.range)
+  return { url, method: opts.method ?? 'GET', mode: opts.mode ?? 'cors', cache: opts.cache ?? 'default', headers, arrayBuffer: async () => new ArrayBuffer(0) }
+}
+
+/** Fire one fetch and play the relay peer until the response (and any background wait) settles. */
+async function swFetch(env: SwEnv, request: ReturnType<typeof swRequest>, responder: (req: any) => { status: number; headers: Record<string, string>; body: string; compression?: string }) {
+  let response: Promise<Response> | undefined
+  const waits: Array<{ settled: boolean }> = []
+  let primarySettled = false
+  env.fire('fetch', {
+    request,
+    respondWith: (p: Promise<Response>) => { response = p; p.then(() => { primarySettled = true }, () => { primarySettled = true }) },
+    waitUntil: (p: Promise<unknown>) => { const w = { settled: false }; waits.push(w); p.then(() => { w.settled = true }, () => { w.settled = true }) },
+  })
+  const key = await peerKey(env.pair)
+  let fi = env.frames.length
+  let firstReq: any = null
+  for (let i = 0; i < 400; i += 1) {
+    await tick()
+    while (fi < env.frames.length) {
+      const { socket, data } = env.frames[fi]; fi += 1
+      const frame = JSON.parse(data)
+      const decoded = await peerDecrypt(key, frame.blob)
+      if (firstReq === null) firstReq = decoded
+      const blob = await peerEncrypt(key, responder(decoded))
+      socket.onmessage?.({ data: JSON.stringify({ id: frame.id, blob }) })
+    }
+    if (primarySettled && waits.every(w => w.settled)) break
+  }
+  if (!response) throw new Error('respondWith was not called')
+  const resolved = await response
+  return { response: resolved, req: firstReq }
+}
+
+describe('SW decrypted-asset CacheStorage (vm)', () => {
+  it('caches a decrypted static asset then serves the second load with zero network', async () => {
+    const env = makeSwEnv()
+    await swPair(env, env.pair)
+    const url = 'https://relay.example/assets/index-BxK3j9.js'
+    const first = await swFetch(env, swRequest(url), () => textFrame('console.log("asset-v1")'))
+    expect(first.req.path).toBe('/assets/index-BxK3j9.js')
+    expect(await first.response.text()).toContain('asset-v1')
+    const bucket = await bucketName(env.pair)
+    expect(env.cacheLog.put).toContainEqual({ name: bucket, key: url })
+    const sentAfterFirst = env.sentCount()
+    const socketsAfterFirst = env.sockets.length
+    const second = await swFetch(env, swRequest(url), () => { throw new Error('cache hit must not reach the relay') })
+    expect(await second.response.text()).toContain('asset-v1')
+    expect(second.req).toBeNull()
+    expect(env.sentCount()).toBe(sentAfterFirst)
+    expect(env.sockets.length).toBe(socketsAfterFirst)
+    expect(env.errors).toEqual([])
+  })
+
+  it('never caches API GET or any POST', async () => {
+    const env = makeSwEnv()
+    await swPair(env, env.pair)
+    const api = await swFetch(env, swRequest('https://relay.example/api/me', { accept: 'application/json' }), () => textFrame('{"ok":true}', 'application/json'))
+    expect(api.req.path).toBe('/api/me')
+    await swFetch(env, swRequest('https://relay.example/api/login/bridge', { method: 'POST', accept: 'application/json' }), () => textFrame('{"ok":true}', 'application/json'))
+    expect(env.cacheLog.put.filter(entry => entry.name.startsWith('dshmb-assets-'))).toEqual([])
+    expect(env.sentCount()).toBe(2)
+  })
+
+  it('does not cache non-200 or range responses', async () => {
+    const env = makeSwEnv()
+    await swPair(env, env.pair)
+    await swFetch(env, swRequest('https://relay.example/assets/missing.js'), () => ({ status: 404, headers: { 'content-type': 'text/plain' }, body: toB64(te.encode('nope')) }))
+    await swFetch(env, swRequest('https://relay.example/assets/big.js', { range: 'bytes=0-99' }), () => ({ status: 206, headers: { 'content-type': 'text/javascript' }, body: toB64(te.encode('partial')) }))
+    expect(env.cacheLog.put.filter(entry => entry.name.startsWith('dshmb-assets-'))).toEqual([])
+  })
+
+  it('pair-key rotation prunes the old bucket and re-fetches into a new one', async () => {
+    const env = makeSwEnv()
+    const pairA = { k: 'passphrase', s: 'pair-secret-A' }
+    const pairB = { k: 'passphrase', s: 'pair-secret-B' }
+    await swPair(env, pairA)
+    const url = 'https://relay.example/assets/index-BxK3j9.js'
+    await swFetch(env, swRequest(url), () => textFrame('asset-A'))
+    const bucketA = await bucketName(pairA)
+    const bucketB = await bucketName(pairB)
+    expect(bucketA).not.toBe(bucketB)
+    expect(env.stores.has(bucketA)).toBe(true)
+    await swPair(env, pairB)
+    expect(env.cacheLog.deleted).toContain(bucketA)
+    expect(env.stores.has(bucketA)).toBe(false)
+    const sentBefore = env.sentCount()
+    const refetch = await swFetch(env, swRequest(url), () => textFrame('asset-B'))
+    expect(await refetch.response.text()).toContain('asset-B')
+    expect(env.sentCount()).toBeGreaterThan(sentBefore)
+    expect(env.cacheLog.put).toContainEqual({ name: bucketB, key: url })
+    const hit = await swFetch(env, swRequest(url), () => { throw new Error('rotated bucket hit must not reach the relay') })
+    expect(await hit.response.text()).toContain('asset-B')
+  })
+
+  it('un-versioned HTML shell is stale-while-revalidate: cached render + background refresh', async () => {
+    const env = makeSwEnv()
+    await swPair(env, env.pair)
+    const shell = () => swRequest('https://relay.example/', { mode: 'navigate', accept: 'text/html' })
+    const first = await swFetch(env, shell(), () => textFrame('<html><head></head><body>shell-v1</body></html>', 'text/html; charset=utf-8'))
+    expect(await first.response.text()).toContain('shell-v1')
+    const bucket = await bucketName(env.pair)
+    expect(env.cacheLog.put).toContainEqual({ name: bucket, key: 'https://relay.example/' })
+    const sentBefore = env.sentCount()
+    const second = await swFetch(env, shell(), () => textFrame('<html><head></head><body>shell-v2</body></html>', 'text/html; charset=utf-8'))
+    const rendered = await second.response.text()
+    expect(rendered).toContain('shell-v1')
+    expect(rendered).toContain('rel="manifest"')
+    expect(env.sentCount()).toBeGreaterThan(sentBefore)
+    const stored = env.stores.get(bucket)!.get('https://relay.example/')!
+    expect(await stored.text()).toContain('shell-v2')
+  })
+
+  it('versioned HTML shell is cache-first with no background round trip', async () => {
+    const env = makeSwEnv()
+    await swPair(env, env.pair)
+    const url = 'https://relay.example/index.html?rev=deadbeef'
+    const req = () => swRequest(url, { mode: 'navigate', accept: 'text/html' })
+    await swFetch(env, req(), () => textFrame('<html><head></head><body>rev-v1</body></html>', 'text/html; charset=utf-8'))
+    const sentBefore = env.sentCount()
+    const second = await swFetch(env, req(), () => { throw new Error('versioned shell hit must not revalidate') })
+    expect(await second.response.text()).toContain('rev-v1')
+    expect(env.sentCount()).toBe(sentBefore)
+  })
+
+  it('a revoked device is served the offline page, never the cached asset', async () => {
+    const env = makeSwEnv()
+    await swPair(env, env.pair)
+    const url = 'https://relay.example/assets/index-BxK3j9.js'
+    await swFetch(env, swRequest(url), () => textFrame('asset-v1'))
+    await swFetch(env, swRequest('https://relay.example/', { mode: 'navigate', accept: 'text/html' }), () => textFrame('<html><head></head><body>shell</body></html>', 'text/html; charset=utf-8'))
+    env.lastSocket().onclose?.({ code: 4003 })
+    await tick()
+    const sentBefore = env.sentCount()
+    const nav = await swFetch(env, swRequest('https://relay.example/', { mode: 'navigate', accept: 'text/html' }), () => { throw new Error('revoked must not relay') })
+    expect(await nav.response.text()).toContain('此设备已下线')
+    expect(env.sentCount()).toBe(sentBefore)
+  })
+
+  it('leaves /bridge, /sw.js and /ws on the network (respondWith not called)', () => {
+    const env = makeSwEnv()
+    let called = 0
+    for (const path of ['/bridge/client.js', '/sw.js', '/ws/client']) {
+      env.fire('fetch', { request: swRequest('https://relay.example' + path), respondWith: () => { called += 1 }, waitUntil: () => {} })
+    }
+    expect(called).toBe(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Application-WS open-handshake timeout (slow mobile link resilience).
+// ---------------------------------------------------------------------------
+
+function swPort() {
+  const received: any[] = []
+  return {
+    received,
+    closed: false,
+    onmessage: null as any,
+    start() {},
+    postMessage(message: any) { received.push(message) },
+    close() { this.closed = true },
+  }
+}
+
+/** Fire an application-websocket open and pump until the open request frame hits the relay. */
+async function swOpenFrame(env: SwEnv, command: Record<string, unknown>, port: ReturnType<typeof swPort>) {
+  env.fire('message', { data: { type: 'application-websocket', ...command }, ports: [port], waitUntil: () => {} })
+  const key = await peerKey(env.pair)
+  let frame: any = null
+  for (let i = 0; i < 200 && !frame; i += 1) {
+    await tick()
+    const last = env.frames[env.frames.length - 1]
+    if (last) frame = JSON.parse(last.data)
+  }
+  if (!frame) throw new Error('open frame was never sent')
+  const req = await peerDecrypt(key, frame.blob)
+  return { frame, req, key }
+}
+
+describe('SW application-WS open timeout (vm)', () => {
+  it('defaults the open handshake to 15s and clears the timer once opened', async () => {
+    const env = makeSwEnv()
+    await swPair(env, env.pair)
+    const port = swPort()
+    const { frame, req, key } = await swOpenFrame(env, { path: '/ws/session', protocols: [] }, port)
+    expect(req.kind).toBe('websocket-open')
+    expect([...env.timers.values()].some(timer => timer.ms === 15000)).toBe(true)
+    const blob = await peerEncrypt(key, { kind: 'websocket-open', protocol: '' })
+    env.lastSocket().onmessage?.({ data: JSON.stringify({ id: frame.id, blob }) })
+    await tick(); await tick()
+    expect(port.received).toContainEqual({ kind: 'websocket-open', protocol: '' })
+    expect(env.timers.size).toBe(0)
+    expect(env.errors).toEqual([])
+  })
+
+  it('honors a pair-configured timeout', async () => {
+    const env = makeSwEnv()
+    await swPair(env, { k: 'passphrase', s: 'pair-secret-A', streamOpenTimeoutMs: 20000 })
+    const port = swPort()
+    await swOpenFrame(env, { path: '/ws/session', protocols: [] }, port)
+    expect([...env.timers.values()].some(timer => timer.ms === 20000)).toBe(true)
+  })
+
+  it('lets the page localStorage override win over pair config', async () => {
+    const env = makeSwEnv()
+    await swPair(env, { k: 'passphrase', s: 'pair-secret-A', streamOpenTimeoutMs: 20000 })
+    const port = swPort()
+    await swOpenFrame(env, { path: '/ws/session', protocols: [], streamOpenTimeoutMs: 25000 }, port)
+    expect([...env.timers.values()].some(timer => timer.ms === 25000)).toBe(true)
+  })
+
+  it('falls back to 15s for invalid or out-of-range config', async () => {
+    const env = makeSwEnv()
+    await swPair(env, env.pair)
+    const port = swPort()
+    await swOpenFrame(env, { path: '/ws/session', protocols: [], streamOpenTimeoutMs: 500 }, port)
+    expect([...env.timers.values()].some(timer => timer.ms === 15000)).toBe(true)
+  })
+
+  it('a stalled open fails fast with websocket-error so the app can retry', async () => {
+    const env = makeSwEnv()
+    await swPair(env, { k: 'passphrase', s: 'pair-secret-A', streamOpenTimeoutMs: 1000 })
+    const port = swPort()
+    await swOpenFrame(env, { path: '/ws/session', protocols: [] }, port)
+    const timer = [...env.timers.values()].find(candidate => candidate.ms === 1000)
+    expect(timer).toBeDefined()
+    timer!.fn()
+    expect(port.received).toContainEqual({ kind: 'websocket-error', message: 'stream open timed out' })
+    expect(port.closed).toBe(true)
+    expect(env.timers.size).toBe(0)
+  })
+})
+
+describe('socket-client facade open-timeout config (vm)', () => {
+  function runFacade(storage: Record<string, string>) {
+    const posted: any[] = []
+    const map = new Map(Object.entries(storage))
+    class FakeChannel { port1 = { onmessage: null as any, start() {}, postMessage() {}, close() {} }; port2 = {} }
+    const sandbox: any = {
+      URL, EventTarget, DOMException, Blob, ArrayBuffer, Uint8Array, btoa, atob,
+      MessageChannel: FakeChannel,
+      Event: class {}, MessageEvent: class {}, CloseEvent: class {}, ErrorEvent: class {},
+      location: { href: 'https://relay.example/', protocol: 'https:', host: 'relay.example', origin: 'https://relay.example' },
+      navigator: { serviceWorker: { controller: { postMessage: (message: any) => posted.push(message) } } },
+      localStorage: { getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => map.set(key, value) },
+      console: { info: () => {}, error: () => {} },
+    }
+    createContext(sandbox)
+    new Script(SOCKET_CLIENT_SOURCE).runInContext(sandbox)
+    return { sandbox, posted }
+  }
+
+  it('passes a localStorage open-timeout override to the SW', () => {
+    const { sandbox, posted } = runFacade({ 'dshmb-stream-open-timeout-ms': '25000' })
+    new sandbox.WebSocket('wss://relay.example/ws/session')
+    expect(posted[0].type).toBe('application-websocket')
+    expect(posted[0].streamOpenTimeoutMs).toBe(25000)
+  })
+
+  it('omits the override when localStorage has no valid value', () => {
+    const { sandbox, posted } = runFacade({ 'dshmb-stream-open-timeout-ms': 'not-a-number' })
+    new sandbox.WebSocket('wss://relay.example/ws/session')
+    expect(posted[0].streamOpenTimeoutMs).toBeUndefined()
   })
 })
