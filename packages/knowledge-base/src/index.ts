@@ -8329,13 +8329,18 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
         sessionId: string
         meta?: { cwd?: string }
         agentOptions?: GuardianAgentOptions
+        agentPreset?: string
       }): Promise<{ agent: GuardianRuntimeAgent }>
       resume(ownerCtx: unknown, options: {
         resumeSessionId: string
         agentOptions?: GuardianAgentOptions
+        agentPreset?: string
       }): Promise<{ agent: GuardianRuntimeAgent }>
     }
   }).agentLoop
+  const guardianAgentPresets = (ctx as unknown as {
+    agentPresets?: { composedPreset(ownerCtx: unknown): string | undefined }
+  }).agentPresets
   const guardianRegistry = (ctx as unknown as {
     agents?: { get(id: string): GuardianRuntimeAgent | undefined }
   }).agents
@@ -8405,12 +8410,15 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
     cwd: process.cwd(),
     timeoutMs: DEFAULT_GUARDIAN_TIMEOUT_MS,
     getAgent: sessionId => guardianRegistry?.get(sessionId),
-    createAgent: async ({ sessionId, title }) => {
+    composedPreset: () => guardianAgentPresets?.composedPreset(ctx),
+    createAgent: async ({ sessionId, title, agentPreset }) => {
       if (guardianLoop === undefined) throw new Error('the DSH agent loop is not available')
       const handle = await guardianLoop.createAgent(ctx, {
         sessionId,
         meta: { cwd: resolveGuardianCwd() },
-        // Deliberately no agentPreset: the guardian uses standard mode.
+        // Join the host preset composition (standard) so the guardian mounts the
+        // core tools, the same selection a spawned subagent inherits.
+        ...(agentPreset === undefined ? {} : { agentPreset }),
         ...(guardianAgentOptions === undefined ? {} : { agentOptions: guardianAgentOptions }),
       })
       try {
@@ -8422,7 +8430,7 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
       await attachGuardianToWorkspace(handle.agent)
       return handle.agent
     },
-    resumeAgent: async ({ sessionId }) => {
+    resumeAgent: async ({ sessionId, agentPreset }) => {
       if (guardianLoop === undefined) throw new Error('the DSH agent loop is not available')
       // A guardian persisted with a different cwd (created before workspace
       // grouping) cannot attach to the default workspace. Reject the resume so
@@ -8447,6 +8455,7 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
       }
       const handle = await guardianLoop.resume(ctx, {
         resumeSessionId: sessionId,
+        ...(agentPreset === undefined ? {} : { agentPreset }),
         ...(guardianAgentOptions === undefined ? {} : { agentOptions: guardianAgentOptions }),
       })
       await attachGuardianToWorkspace(handle.agent)

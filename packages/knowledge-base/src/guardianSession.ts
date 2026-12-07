@@ -74,6 +74,12 @@ export interface CreateGuardianAgentInput {
   /** Absolute working directory required by the DSH session boundary. */
   cwd: string
   title: string
+  /**
+   * Host preset composition the guardian joins so its tool registry mounts the
+   * standard core tools (bash/read/…). Omitted only when the host publishes no
+   * preset composition.
+   */
+  agentPreset?: string
 }
 
 /** Host seam implemented by the plugin wiring against the real DSH services. */
@@ -91,10 +97,16 @@ export interface GuardianSessionHost {
   timeoutMs?: number
   /** `ctx.agents.get(sessionId)`. */
   getAgent(sessionId: string): GuardianAgentRef | undefined
-  /** `ctx.agentLoop.createAgent(ctx, { sessionId, meta: { cwd } })` with NO agentPreset. */
+  /** `ctx.agentLoop.createAgent(ctx, { sessionId, meta: { cwd }, agentPreset })` joining the host composition. */
   createAgent(input: CreateGuardianAgentInput): Promise<GuardianAgentRef>
-  /** `ctx.agentLoop.resume(ctx, { resumeSessionId })`. */
-  resumeAgent(input: { sessionId: string; cwd: string }): Promise<GuardianAgentRef>
+  /** `ctx.agentLoop.resume(ctx, { resumeSessionId, agentPreset })`. */
+  resumeAgent(input: { sessionId: string; cwd: string; agentPreset?: string }): Promise<GuardianAgentRef>
+  /**
+   * The host's current preset composition (`ctx.get('agentPresets')?.composedPreset(ctx)`),
+   * the same selection a spawned subagent inherits. The guardian joins it so its
+   * tool registry mounts the standard core tools instead of only global plugin tools.
+   */
+  composedPreset?(): string | undefined
   /** Build a user message and call `agent.followup(...)`; report whether it queued. */
   deliverText(agent: GuardianAgentRef, text: string): Promise<GuardianDelivery> | GuardianDelivery
   /**
@@ -356,13 +368,16 @@ async function resolveOrCreateGuardianUncached(
   const store = new GuardianSessionStore(host.usersRoot)
   const cwd = host.cwd ?? process.cwd()
   const timestamp = (): string => new Date().toISOString()
+  // Join the host composition on every create/resume so the guardian keeps the
+  // standard core tools across restarts; a no-preset agent mounts only global tools.
+  const agentPreset = host.composedPreset?.()
 
   const state = await store.read(userId)
   if (state !== undefined) {
     const live = host.getAgent(state.sessionId)
     if (live !== undefined) return { state, agent: live, created: false }
     try {
-      const resumed = await host.resumeAgent({ sessionId: state.sessionId, cwd })
+      const resumed = await host.resumeAgent({ sessionId: state.sessionId, cwd, ...(agentPreset === undefined ? {} : { agentPreset }) })
       return { state, agent: resumed, created: false }
     } catch {
       // The session was deleted or its persistence is gone. Fall through and
@@ -375,7 +390,7 @@ async function resolveOrCreateGuardianUncached(
       const live = host.getAgent(found)
       let agent: GuardianAgentRef | undefined = live
       if (agent === undefined) {
-        agent = await host.resumeAgent({ sessionId: found, cwd }).catch(() => undefined)
+        agent = await host.resumeAgent({ sessionId: found, cwd, ...(agentPreset === undefined ? {} : { agentPreset }) }).catch(() => undefined)
       }
       if (agent !== undefined) {
         const adopted: GuardianSessionState = {
@@ -393,7 +408,7 @@ async function resolveOrCreateGuardianUncached(
   }
 
   const sessionId = host.newSessionId?.() ?? `session-${randomUUID()}`
-  const agent = await host.createAgent({ sessionId, cwd, title: GUARDIAN_SESSION_TITLE })
+  const agent = await host.createAgent({ sessionId, cwd, title: GUARDIAN_SESSION_TITLE, ...(agentPreset === undefined ? {} : { agentPreset }) })
   const created: GuardianSessionState = {
     version: 1,
     userId,
