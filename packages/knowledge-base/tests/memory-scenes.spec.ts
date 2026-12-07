@@ -516,7 +516,7 @@ describe('curated scene lifecycle: inheritance, archive, create', () => {
     }))).map(sceneSpecFromCluster)
   }
 
-  it('a refined scene adopts its majority-overlap successor instead of orphaning empty', async () => {
+  it('a refined scene keeps its curated membership; the successor cluster is deferred, not applied', async () => {
     const { scopeRoot, store, writer } = await fixture()
     await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K1', statement: '甲', sourceSession: 's1' })
     await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K2', statement: '乙', sourceSession: 's1' })
@@ -531,13 +531,16 @@ describe('curated scene lifecycle: inheritance, archive, create', () => {
     expect(next[0]!.id).not.toBe(oldId)
     const result = await writer.syncScenes(next)
     expect(result.inherited).toEqual([oldId])
+    // Curated membership is authoritative: the structural successor is a candidate
+    // only (deferred); the guardian merges novel members semantically via update.
+    expect(result.deferred).toEqual([next[0]!.id])
     const scenes = await writer.listScenes()
     expect(scenes).toHaveLength(1)
     expect(scenes[0]).toMatchObject({ id: oldId, origin: 'mixed', title: '口径任务' })
     expect(scenes[0]!.cues).toContain('caliber')
-    expect(scenes[0]!.members).toEqual(next[0]!.memberPaths)
+    expect(scenes[0]!.members).toEqual(specs[0]!.memberPaths)
     const doc = await readFile(join(scopeRoot, '个人记忆图谱', 'scenes', `${oldId}.md`), 'utf8')
-    expect(doc).toContain(`fact/${third.id}.md`) // sourceRefs refreshed to the successor membership
+    expect(doc).not.toContain(`fact/${third.id}.md`) // curated sourceRefs untouched by sync
   })
 
   it('archives a curated scene whose members are all gone; update revives it', async () => {
@@ -597,5 +600,162 @@ describe('curated scene lifecycle: inheritance, archive, create', () => {
       .rejects.toThrow(/safe/)
     await expect(writer.createScene({ title: 'x', cues: 'y', memberPaths: [] }))
       .rejects.toThrow(/non-empty/)
+  })
+})
+
+describe('content-semantic membership: metadata is candidate recall, content decides', () => {
+  const day = (offset: number): string => new Date(Date.UTC(2026, 10, 1 + offset)).toISOString()
+  // Real-library excerpts: the 公安月报 writing-caliber preference vs the ego
+  // acceptance-script lesson share a sourceSession and generic tags in production,
+  // yet their content is unrelated (measured Dice ≈ 0.005).
+  const REPORT_TEXT = '公安项目月报行文口径：数据说话、简洁，每个大项一句总述加成果条，只留关键数字，实现机制技术细节全砍，细节留周报；以交警版为样板；不写无新增功能开发报送等显得工作不饱和的措辞；当月稿确实新增的工作对照上月计划逐条交代推进；点明需求方出入境支队；客户全称沿用上期报告写法，南宁交投广西交投按最新口径。'
+  const EGO_TEXT = 'ego-browser 对 DSH Web 跑截图验收脚本三处踩坑：waitForFunction 的 options 是第三参，省略回调参数须显式传 undefined；首启 onboarding 弹窗遮挡截图中心且只有图标 X 无文字按钮，dismissDialogs 兜底找 textContent 为空且含 svg 的 button；侧栏行与插件面板内按钮都叫更多 More，全局找按钮点错，把查询限定在全局面板 aria-label 内再找按钮点击。'
+  const LOBEHUB_TEXT = '用户对 DSH 个人版 UI 美化稳定对标 LobeHub：智能体市场模仿 LobeHub UI，智能体头像用 LobeHub 仓库的，翻 LobeHub 仓库找可参考 UI 设计，技能中心模仿 LobeHub 美化；智能体技能详情用内页非弹窗，对标 LobeHub 详情页；列表页标题与 tab 同一行下方搜索；返回按钮单独一行箭头靠左下方有 border。'
+  const DESIGN_BASELINE_TEXT = '技能中心智能体视图最终设计基准：内容帧 width min 880px 100%-64px 居中对称；我的智能体 flat 行无边框透明 hover 头像 40，市场保留 creature 头像，分类 pill 纯文字 count 无 icon；技能 icon 暗中性 hairline tile 多层线性渐变彩色图形本体 logo 思路，禁饱和色块包白 glyph；每 icon 按语义取 hue；图标宽度改动须真截图对照参考 LobeHub。'
+
+  it('same-session entries with unrelated content never share a scene', () => {
+    const clusters = clusterMemoryScenes([
+      member('a', 'preference/a.md', { sourceSession: 's', createdAt: day(0), title: '公安月报行文口径', text: REPORT_TEXT }),
+      member('b', 'lesson/b.md', { sourceSession: 's', createdAt: day(1), title: 'ego验收脚本三坑', text: EGO_TEXT }),
+    ])
+    expect(clusters).toHaveLength(0)
+  })
+
+  it('cross-session shared tags with unrelated content do not link (strict and residual)', () => {
+    const entries = [
+      member('a', 'preference/a.md', { createdAt: day(0), tags: ['个人版', '审计', '验收'], title: '公安月报行文口径', text: REPORT_TEXT }),
+      member('b', 'lesson/b.md', { createdAt: day(1), tags: ['个人版', '审计', '验收'], title: 'ego验收脚本三坑', text: EGO_TEXT }),
+    ]
+    expect(clusterMemoryScenes(entries)).toHaveLength(0)
+  })
+
+  it('same-topic content links across sessions when tags recall them together', () => {
+    const clusters = clusterMemoryScenes([
+      member('a', 'preference/a.md', { createdAt: day(0), tags: ['lobehub', 'ui美化'], title: '个人版UI美化模仿LobeHub', text: LOBEHUB_TEXT }),
+      member('b', 'fact/b.md', { createdAt: day(1), tags: ['lobehub', 'ui美化'], title: '技能智能体视图设计基准', text: DESIGN_BASELINE_TEXT }),
+    ])
+    expect(clusters).toHaveLength(1)
+    expect(clusters[0]!.members.map(m => m.path)).toEqual(['fact/b.md', 'preference/a.md'])
+  })
+
+  it('textless legacy inputs keep the structural rule (compat fallback)', () => {
+    const clusters = clusterMemoryScenes([
+      member('a', 'fact/a.md', { sourceSession: 's', createdAt: day(0) }),
+      member('b', 'fact/b.md', { sourceSession: 's', createdAt: day(1) }),
+    ])
+    expect(clusters).toHaveLength(1)
+  })
+})
+
+describe('curated membership authority: sync proposes, the guardian decides', () => {
+  async function fixture() {
+    const root = await tempRoot()
+    const scopeRoot = join(root, 'personal', 'u1')
+    const store = new MemoryStore(join(scopeRoot, '个人记忆图谱'), { now: () => NOW })
+    const writer = new MemoryGraphWriter({ scopeRoot, now: () => NOW })
+    return { root, scopeRoot, store, writer }
+  }
+
+  it('a same-id claimed curated scene keeps its recorded membership', async () => {
+    const { store, writer } = await fixture()
+    await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K1', statement: '甲', sourceSession: 's1' })
+    await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K2', statement: '乙', sourceSession: 's1' })
+    const listed = await store.listEntries()
+    const specs = clusterMemoryScenes(listed.map(entry => ({
+      id: entry.id, type: entry.type, path: entry.path, title: entry.id, sourceSession: entry.sourceSession,
+    }))).map(sceneSpecFromCluster)
+    await writer.syncScenes(specs)
+    const sceneId = specs[0]!.id
+    await writer.updateScene(sceneId, { title: '口径任务', cues: '口径 / caliber' })
+
+    // A derived spec with the SAME id but a different member set must not overwrite.
+    const third = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K3', statement: '丙', sourceSession: 's1' })
+    const drifted = { ...specs[0]!, memberPaths: [...specs[0]!.memberPaths, `fact/${third.id}.md`].sort() }
+    const result = await writer.syncScenes([drifted])
+    expect(result.deferred).toEqual([sceneId])
+    const scenes = await writer.listScenes()
+    expect(scenes[0]!.members).toEqual(specs[0]!.memberPaths)
+  })
+
+  it('update(memberPaths) rewrites sourceRefs and has_member edges; bad paths refused', async () => {
+    const { scopeRoot, store, writer } = await fixture()
+    const a = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K1', statement: '甲', privacy: 'normal' })
+    const b = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K2', statement: '乙', privacy: 'normal' })
+    const memberPaths = [`fact/${a.id}.md`, `fact/${b.id}.md`]
+    const created = await writer.createScene({ title: '手工主题', cues: '主题 / topic', memberPaths })
+    const updated = await writer.updateScene(created.id, { memberPaths: [`fact/${a.id}.md`] })
+    expect(updated).toMatchObject({ updated: true })
+    const scenes = await writer.listScenes()
+    expect(scenes[0]!.members).toEqual([`fact/${a.id}.md`])
+    const loaded = await loadGraph(scopeRoot, 'personal-memory')
+    expect(validateGraph(loaded)).toEqual([])
+    expect(loaded.edges.filter(edge => edge.type === SCENE_MEMBER_EDGE_TYPE)).toHaveLength(1)
+    // The semantic membership survives a derived re-sync that proposes both again.
+    const specs = clusterMemoryScenes((await store.listEntries()).map(entry => ({
+      id: entry.id, type: entry.type, path: entry.path, title: entry.id, sourceSession: entry.sourceSession,
+    }))).map(sceneSpecFromCluster)
+    await writer.syncScenes(specs)
+    expect((await writer.listScenes()).find(scene => scene.id === created.id)!.members).toEqual([`fact/${a.id}.md`])
+    await expect(writer.updateScene(created.id, { memberPaths: ['fact/nope.md'] })).rejects.toThrow(/does not exist/)
+    await expect(writer.updateScene(created.id, { memberPaths: ['../evil.md'] })).rejects.toThrow(/safe/)
+  })
+
+  it('tool sync reports deferred novel members as unassigned for semantic curation', async () => {
+    const root = await tempRoot()
+    const scopeRoot = join(root, 'personal', 'u1')
+    const store = new MemoryStore(join(scopeRoot, '个人记忆图谱'), { now: () => NOW })
+    const writer = new MemoryGraphWriter({ scopeRoot, now: () => NOW })
+    const host: MemoryRecordToolHost = {
+      resolveCaller: async () => ({ userId: 'u1' }),
+      isGuardianSession: async sessionId => sessionId === 'guardian-1',
+      storeFor: async () => store,
+      graphWriterFor: () => writer,
+      skillsRootFor: async () => join(root, 'skills'),
+    }
+    const found = createMemoryRecordTools(host).find(definition => definition.name === 'memory_scenes')!
+    const tool = found as unknown as { execute(args: Record<string, unknown>, exec: { agent?: { id?: string } }): Promise<Record<string, unknown>> }
+    await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K1', statement: '甲', sourceSession: 's1', privacy: 'normal' })
+    await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K2', statement: '乙', sourceSession: 's1', privacy: 'normal' })
+    await tool.execute({ action: 'sync' }, { agent: { id: 'guardian-1' } })
+    const scenes = await writer.listScenes()
+    await tool.execute({ action: 'update', sceneId: scenes[0]!.id, title: '口径任务', cues: '口径 / caliber' }, { agent: { id: 'guardian-1' } })
+    const third = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K3', statement: '丙', sourceSession: 's1', privacy: 'normal' })
+    const result = await tool.execute({ action: 'sync' }, { agent: { id: 'guardian-1' } })
+    expect((result.unassignedPaths as string[])).toContain(`fact/${third.id}.md`)
+    expect((await writer.listScenes()).find(scene => scene.id === scenes[0]!.id)!.members).toHaveLength(2)
+  })
+
+  it('derived drafts cluster only the uncurated remainder, never re-list curated members', async () => {
+    const root = await tempRoot()
+    const scopeRoot = join(root, 'personal', 'u1')
+    const store = new MemoryStore(join(scopeRoot, '个人记忆图谱'), { now: () => NOW })
+    const writer = new MemoryGraphWriter({ scopeRoot, now: () => NOW })
+    const host: MemoryRecordToolHost = {
+      resolveCaller: async () => ({ userId: 'u1' }),
+      isGuardianSession: async sessionId => sessionId === 'guardian-1',
+      storeFor: async () => store,
+      graphWriterFor: () => writer,
+      skillsRootFor: async () => join(root, 'skills'),
+    }
+    const found = createMemoryRecordTools(host).find(definition => definition.name === 'memory_scenes')!
+    const tool = found as unknown as { execute(args: Record<string, unknown>, exec: { agent?: { id?: string } }): Promise<Record<string, unknown>> }
+    const a = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K1', statement: '甲', sourceSession: 's1', privacy: 'normal' })
+    const b = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K2', statement: '乙', sourceSession: 's1', privacy: 'normal' })
+    await tool.execute({ action: 'sync' }, { agent: { id: 'guardian-1' } })
+    const curatedId = (await writer.listScenes())[0]!.id
+    await tool.execute({ action: 'update', sceneId: curatedId, title: '口径任务', cues: '口径 / caliber' }, { agent: { id: 'guardian-1' } })
+    // Two novel same-session entries: they may form their own draft, but the
+    // curated documents must not be pulled back into any derived scene.
+    await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K3', statement: '丙', sourceSession: 's1', privacy: 'normal' })
+    await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K4', statement: '丁', sourceSession: 's1', privacy: 'normal' })
+    await tool.execute({ action: 'sync' }, { agent: { id: 'guardian-1' } })
+    const scenes = await writer.listScenes()
+    const curated = scenes.find(scene => scene.id === curatedId)!
+    expect(curated.members).toEqual([`fact/${a.id}.md`, `fact/${b.id}.md`].sort())
+    for (const scene of scenes) {
+      if (scene.id === curatedId) continue
+      expect(scene.members).not.toContain(`fact/${a.id}.md`)
+      expect(scene.members).not.toContain(`fact/${b.id}.md`)
+    }
   })
 })

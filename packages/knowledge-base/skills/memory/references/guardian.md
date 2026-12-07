@@ -140,11 +140,13 @@ dream 用 Git 做恢复点，没有 snapshot 工具，Git 就是恢复点，只�
 
 存储按类型分抽屉，**内化到图谱按场景组织**。scene 是派生视图，不是新权威。**场景=有具体语义的主题**（项目/领域/任务事件，如「DSH Plus 构建链治理」「公安月报」「盒子部署与品牌」），**不是类型分组**：禁止用类型名（踩坑记录/事实记录/偏好/教训/SOP/记忆日志/空闲触发等）作场景标题——工具会直接拒绝纯类型名标题；类型只是过滤 facet，不占场景容器。
 
-1. `memory_scenes(sync)`：按 sourceSession（≈一次任务）+ 共享**语义** entities/tags + **7 天时间窗**（sourceTime/createdAt）聚类 active 条目；类型词（lesson/踩坑/事实/偏好/dream/idle 等 facet）不参与聚类、不进 cues 标签。生成 scene=topic 节点（`scenes/<id>.md`，正文=cues 线索）+ has_member edges 指向成员文档（跨类型）。长命会话（守护自己）不再把跨周任务桥进一簇。**单簇上限 12 个成员文档**，超限按子主题（主导 tag/entity）→时间桶→会话递归拆分；严格聚类未归属的条目再走一轮宽松残余聚类（≥1 共享语义 tag/entity + 时间窗）。成员不变时 id 稳定（内容哈希）。
-2. **继承与归档**：已精修/自建场景（origin=mixed）保留；成员漂移产生多数重叠（≥2 共享文档且各占双方一半以上）的后继簇时，sync 自动让精炼场景**继承后继簇**（保留 title/cues，成员跟新簇）；无后继簇的自建场景按 sourceRefs 保留成员；**0 个可解析成员的自建场景自动归档**（status=archived，召回排除），`update` 精修即复活。
-3. **逐个精修草稿**：sync 产出的 title/cues 是草稿（标题可能只是高频标签或「待命名主题」占位）。sync 后逐个 `memory_scenes(update)`：把标题改成**语义主题**（项目名/任务名/领域词，读成员内容后归纳，不堆标签），cues 补中英别名/同义触发词（场景名的中英文、关键实体别名），让纯 BM25 能命中场景。发现纯类型名标题的存量场景，同样 update 改名为语义主题或拆并。
-4. **主动新增**：sync 返回 `unassignedEntries`/`unassignedPaths`。**未归属 ≥5 条**时，把未归属记忆按内容主题分组，用 `memory_scenes(create)` 新建场景（title+cues+memberPaths，origin=mixed，re-sync 保留），不让记忆长期堆在场景层外；过宽的场景（含成员 >12 的自建场景）主动拆细（create 细场景 + update 旧场景）。
-5. **可手改**：scene 文档可直接编辑（update 会标 origin=mixed，sync 不再覆盖）；误组的场景手动拆并。
+**成员归属以内容语义为准**：sourceSession/共享 tags/entities 只是**候选召回**，不作归属判据；聚类带内容相似下限（无关内容不连边），但语义终判是你（守护 LLM）——逐成员读正文判断「这条记忆是否真属于该主题」。用户批评过「让买西瓜结果买鸡蛋」：主题场景里混入共享标签/同会话的无关条目就是误归组，必须审出来移走。
+
+1. `memory_scenes(sync)`：按 sourceSession（≈一次任务）+ 共享**语义** entities/tags + **7 天时间窗**（sourceTime/createdAt）+ **内容相似下限**聚类 active 条目；类型词（lesson/踩坑/事实/偏好/dream/idle 等 facet）不参与聚类、不进 cues 标签。生成 scene=topic 节点（`scenes/<id>.md`，正文=cues 线索）+ has_member edges 指向成员文档（跨类型）。长命会话（守护自己）不再把跨周任务桥进一簇。**单簇上限 12 个成员文档**，超限按子主题（主导 tag/entity）→时间桶→会话递归拆分；严格聚类未归属的条目再走一轮宽松残余聚类（≥1 共享语义 tag/entity + 时间窗 + 内容下限）。成员不变时 id 稳定（内容哈希）。sync 产出的是**候选草稿**，不是归属终判。
+2. **精炼成员权威与归档**：已精修/自建场景（origin=mixed）的成员以文档 `sourceRefs` 为**权威**，sync **不覆写**：同 id 或多数重叠（≥2 共享文档且各占双方一半以上）的结构簇被记入 `deferred`（场景保留 title/cues/成员），簇里的新成员落到 unassigned 等你语义并入；无重叠的自建场景按 sourceRefs 保留成员；**0 个可解析成员的自建场景自动归档**（status=archived，召回排除），`update` 精修即复活。
+3. **逐成员审归属 + 精修草稿**：sync 后对每个场景 `memory_scenes(get)` 读成员正文，逐条判断是否真属于该主题（内容语义，不看标签/会话）；不匹配的用 `memory_scenes(update, memberPaths)` 移到正确主题或 `memory_scenes(create)` 新建主题场景，审计表留痕（成员/原场景/判定/新场景）。草稿标题逐个 `memory_scenes(update)` 改成**语义主题**（项目名/任务名/领域词，读成员内容后归纳，不堆标签），cues 补中英别名/同义触发词（场景名的中英文、关键实体别名），让纯 BM25 能命中场景。发现纯类型名标题的存量场景，同样 update 改名为语义主题或拆并。多主题日文档（记忆日志）只归「守护例行」类场景或当日主题主导的场景，不塞进任意主题凑数。
+4. **语义并入与主动新增**：sync 返回 `deferred`/`unassignedEntries`/`unassignedPaths`。deferred 簇的新成员逐条读正文：属于既有主题的 `update memberPaths` 并入（并集去重，保持 ≤12），不属于的留待新建。**未归属 ≥5 条**时，把未归属记忆按内容主题分组，用 `memory_scenes(create)` 新建场景（title+cues+memberPaths，origin=mixed，re-sync 保留），不让记忆长期堆在场景层外；过宽的场景（含成员 >12 的自建场景）主动拆细（create 细场景 + update 旧场景 memberPaths）。
+5. **可手改**：scene 文档可直接编辑（update 会标 origin=mixed，sync 不再覆盖成员）；误组的场景手动拆并，成员增删一律走 `update memberPaths`（校验路径存在、重建 has_member 边）。
 6. **跨场景**：用 `kg_add(kind=edge, graph=总图)` 写 cross-graph links（tunnels），召回时 1-hop 扩展；不在场景内部堆跨场景边。
 
 ## 存储降噪/迁移（dream 顺带）

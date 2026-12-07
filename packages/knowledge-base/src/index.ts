@@ -110,7 +110,7 @@ import { applySummaryWriteback, summarySnapshotPathFor } from './summaryWritebac
 import { createMemoryTools, createMemoryContextAlias, type MemoryToolHost } from './memoryTools.ts'
 import { ensurePersonalMemoryGraph } from './memoryGraphBootstrap.ts'
 import { MemoryStore } from './memoryStore.ts'
-import { memoryEntryTitle, type MemorySourcesLocale } from './memoryDisplay.ts'
+import { memoryEntryTitle, renderMemoryEntryBody, type MemorySourcesLocale } from './memoryDisplay.ts'
 import { SqliteMemoryMetaStore } from './memoryMetaStore.ts'
 import { MemorySettingsStore } from './memorySettings.ts'
 import { handleMemoryRoute } from './memoryRoutes.ts'
@@ -132,7 +132,7 @@ import {
 import { reconcileGuardianScheduleBinding, type GuardianScheduleFace } from './guardianSchedule.ts'
 import { createMemoryGuardianTools, type MemoryGuardianToolHost } from './memoryGuardianTool.ts'
 import { installMemoryTriggers } from './memoryTriggers.ts'
-import { clusterMemoryScenes, sceneSpecFromCluster } from './memoryScenes.ts'
+import { SCENE_CONTENT_CLIP, clusterMemoryScenes, sceneSpecFromCluster } from './memoryScenes.ts'
 import { createMemoryRecordTools, type MemoryRecordToolHost } from './memoryRecordTool.ts'
 import { createMemoryGovernanceTools, type MemoryGovernanceToolHost } from './memoryGovernanceTool.ts'
 import { ruleDimensions } from './memoryPolicy.ts'
@@ -8494,10 +8494,14 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
         + 'curate 进 AGENTS.md 守护区（memory_agents_md，围栏+150 行硬上限+git 留痕）；显式用户全局硬指令直接写入。',
       '场景图谱（dream 顺带）：场景=有具体语义的主题（项目/领域/任务事件，如「DSH Plus 构建链治理」「公安月报」），不是类型分组——'
         + '禁止用类型名（踩坑记录/事实记录/偏好/教训/SOP/记忆日志/空闲触发等）作场景标题，类型只是过滤 facet，不占场景容器。'
-        + '调用 memory_scenes(sync)：聚类按 sourceSession+共享语义 entities/tags+7 天时间窗（类型词不参与聚类），'
-        + '单簇上限 12 成员、超限按子主题/时间/会话拆分，未归属条目走宽松残余聚类；精炼场景自动继承后继簇，空场景自动归档。'
-        + 'sync 后逐个 memory_scenes(update) 把草稿标题精修为语义主题、cues 补中英别名；'
-        + 'unassignedEntries ≥5 时把未归属记忆按内容主题用 memory_scenes(create) 新建场景；过宽的场景主动拆细（单场景 ≤12 成员）；跨场景关联用 kg_add 总图 links。',
+        + '成员归属以内容语义为准：sourceSession/共享 tags/entities 只是候选召回，不作归属判据；聚类带内容相似下限，无关内容不连边。'
+        + '调用 memory_scenes(sync)：7 天时间窗+单簇上限 12 成员、超限按子主题/时间/会话拆分，未归属条目走宽松残余聚类；'
+        + '精炼场景（origin=mixed）成员以 sourceRefs 为权威，sync 不覆写——重叠的结构簇记入 deferred，新成员留给守护语义并入；空场景自动归档。'
+        + 'sync 后逐场景逐成员审归属：memory_scenes(get) 读成员正文，判断每条是否真属于该主题（买西瓜的簇里不能混鸡蛋）；'
+        + '不匹配的用 memory_scenes(update, memberPaths) 移到正确主题或 memory_scenes(create) 新建主题场景；'
+        + '草稿逐个 memory_scenes(update) 精修为语义主题标题、cues 补中英别名，并核对成员；'
+        + 'deferred/unassigned 的新条目按内容语义并入既有主题（update memberPaths）或新建；unassignedEntries ≥5 时主动按内容主题 create；'
+        + '过宽的场景主动拆细（单场景 ≤12 成员）；跨场景关联用 kg_add 总图 links。',
       '若收到存储报错告警，先按「存储报错自愈」诊断修复存储，再整理。',
       '只处理投递到本会话的消息，串行处理，不为单条消息新建会话。',
     ].join('\n')
@@ -8652,19 +8656,24 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
       // scenes exist even when the model skips the memory_scenes(sync) call.
       onGuardianTurnEnd: async () => {
         const userId = (await fetchCaller(host, config)).userId
+        const writer = graphWriterFor(userId)
         const listed = await memoryStoreFor(userId).listEntries()
-        const clusters = clusterMemoryScenes(listed.map(entry => ({
+        // Curated members already have a semantic home: derived drafts cluster
+        // only the uncurated remainder, never re-list curated documents.
+        const curated = await writer.curatedMemberPaths()
+        const clusters = clusterMemoryScenes(listed.filter(entry => !curated.has(entry.path)).map(entry => ({
           id: entry.id,
           type: entry.type,
           path: entry.path,
           title: memoryEntryTitle(entry),
+          text: `${memoryEntryTitle(entry)}\n${renderMemoryEntryBody(entry)}`.slice(0, SCENE_CONTENT_CLIP),
           createdAt: entry.createdAt,
           sourceTime: entry.sourceTime,
           sourceSession: entry.sourceSession,
           entities: entry.entities,
           tags: entry.tags,
         })))
-        await graphWriterFor(userId).syncScenes(clusters.map(sceneSpecFromCluster))
+        await writer.syncScenes(clusters.map(sceneSpecFromCluster))
       },
     }), 'dsh-knowledge-base: memory guardian triggers')
   }
