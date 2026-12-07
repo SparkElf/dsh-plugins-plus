@@ -21,7 +21,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Settings } from 'lucide-react'
 import { Button, Input, Modal, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
-import { KB_API_PREFIX, readKnowledgeJson } from '../api.ts'
+import { kbApiPath, readKnowledgeJson, type KbApiMethod } from '../api.ts'
 import {
   MEMORY_SOURCES_COPY,
   humanizeMemoryEvidence,
@@ -238,26 +238,15 @@ export interface KnowledgeMemoryProps {
   quickConfig: QuickConfigDeps
 }
 
-/** Local copy of the documented API names; api.ts is owned by another surface. */
-type MemoryRoute =
-  | 'memory.list'
-  | 'memory.get'
-  | 'memory.update'
-  | 'memory.forget'
-  | 'memory.settings'
-  | 'memory.set-enabled'
-  | 'memory.save-settings'
-  | 'memory.promote'
-  | 'memory.promotions'
-  | 'memory.review-promotion'
-  | 'memory.shared'
+/** The memory routes, derived from the canonical catalog so the two cannot drift. */
+type MemoryRoute = Extract<KbApiMethod, `memory.${string}`>
 
 /** POST one memory route and parse the answer without trusting it to be JSON. */
 async function memoryRequest<T extends Record<string, unknown>>(
   route: MemoryRoute,
   body: Record<string, unknown> = {},
 ): Promise<T & { error?: string }> {
-  const response = await fetch(KB_API_PREFIX + '/' + route, {
+  const response = await fetch(kbApiPath(route), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
