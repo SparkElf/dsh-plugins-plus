@@ -360,6 +360,8 @@ describe('share render and read-only gateway', () => {
     expect(record.body).toContain('data-slot="charts"')
     expect(record.body).toContain('/* runtime */')
     expect(record.headers['content-security-policy']).toContain("connect-src 'self'")
+    // 同源子 iframe（/bi-proxy/ 大屏代理）必须放行；缺失会回落 default-src 'none' 拦死主展示区。
+    expect(record.headers['content-security-policy']).toContain("frame-src 'self'")
     // The published version is pinned and fetched with the workspace credential.
     const htmlCall = calls.find((call) => call.url.includes('/html'))
     expect(htmlCall?.url).toBe(BASE + '/api/artifact-apps/app-1/html?version=3')

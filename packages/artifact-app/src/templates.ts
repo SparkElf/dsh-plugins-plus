@@ -88,6 +88,10 @@ export function cockpitCsp(origin: string): string {
     // 表现就是「HTML 明明 200 了，iframe 里一片空白」。
     'sandbox allow-scripts allow-same-origin',
     "default-src 'none'",
+    // 驾驶舱正文允许嵌入同源子 iframe（如门户 /bi-proxy/ 同源代理的外部大屏）。
+    // 不写 frame-src 会回落到 default-src 'none'，子 iframe 一律被浏览器拦死，
+    // 表现就是「壳正常、主展示区一片空白」。跨源嵌入仍然禁止。
+    "frame-src 'self'",
     "style-src 'unsafe-inline'",
     "script-src 'unsafe-inline' 'unsafe-eval'",
     // 素材托管后图片来自门户 origin（绝对 URL），只允许 data:/blob: 会把它们全拦掉。
