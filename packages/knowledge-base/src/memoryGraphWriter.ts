@@ -393,29 +393,43 @@ export class MemoryGraphWriter {
    * Scenes are a DERIVED view, not a second authority: an existing scene document
    * keeps its bytes (the guardian/user may have refined title/cues), a stale
    * AI-derived scene is removed, and a curated scene (`origin` other than `ai`)
-   * survives even when clustering no longer produces it. Membership:
-   * - a wanted spec whose id already exists keeps the document's title/cues and
-   *   refreshes `sourceRefs` to the spec membership;
-   * - a wanted spec with a NEW id adopts a curated scene when both member sets
-   *   overlap by a majority (≥2 shared documents, ≥half of each side), so a
-   *   refined scene follows its successor cluster instead of orphaning;
+   * survives even when clustering no longer produces it.
+   *
+   * CURATED MEMBERSHIP IS AUTHORITATIVE. Structural clustering is candidate
+   * recall, not a membership decision: a derived spec that claims a curated
+   * scene by id, or would adopt one by majority overlap (≥2 shared documents,
+   * ≥half of each side), is DEFERRED — the curated document keeps its recorded
+   * `sourceRefs` and the spec id is reported in `deferred` so the guardian can
+   * audit the novel members and merge them semantically via
+   * `updateScene(memberPaths)`. Only `origin: ai` drafts take derived membership:
+   * - a wanted spec whose id already exists as an ai draft keeps the document's
+   *   title/cues and refreshes `sourceRefs` to the spec membership;
+   * - an archived curated scene claimed by a spec is revived with the spec
+   *   membership (re-derivation);
    * - a surviving curated scene nobody claimed keeps the membership recorded in
-   *   its `sourceRefs` (curation is authoritative), resolved against the files
-   *   that still exist;
+   *   its `sourceRefs`, resolved against the files that still exist;
    * - a curated scene with zero resolvable members is archived (`status:
    *   archived` in front matter; recall skips it, `update` revives it).
    */
-  async syncScenes(scenes: MemorySceneSpec[]): Promise<PersonalMemoryGraphResult & { archived: string[]; inherited: string[] }> {
+  async syncScenes(scenes: MemorySceneSpec[]): Promise<PersonalMemoryGraphResult & { archived: string[]; inherited: string[]; deferred: string[] }> {
     const existing = await this.readSceneDocuments()
     const archived: string[] = []
     const inherited: string[] = []
+    const deferred: string[] = []
     const claimed = new Set<string>()
     const wanted = new Map<string, MemorySceneSpec>()
     for (const spec of [...scenes].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))) {
       const memberPaths = [...new Set(spec.memberPaths)].sort()
       let id = spec.id
-      if (existing.has(id)) {
+      const existingDoc = existing.get(id)
+      if (existingDoc !== undefined) {
         claimed.add(id)
+        if (existingDoc.origin !== 'ai' && !existingDoc.archived) {
+          // Curated membership is the guardian's semantic decision; the derived
+          // spec is a candidate only. Its novel members surface as unassigned.
+          deferred.push(spec.id)
+          continue
+        }
       } else {
         // Adopt a curated successor: majority overlap on both sides, deterministic pick.
         let best: { doc: SceneDocument; overlap: number } | undefined
@@ -432,6 +446,10 @@ export class MemoryGraphWriter {
           id = best.doc.id
           claimed.add(id)
           inherited.push(id)
+          // The refined scene survives the drift, but keeps ITS membership; the
+          // successor cluster's novel members are deferred to the guardian.
+          deferred.push(spec.id)
+          continue
         }
       }
       wanted.set(`${MEMORY_SCENES_DIR}/${id}.md`, { ...spec, id, memberPaths })
@@ -494,7 +512,7 @@ export class MemoryGraphWriter {
     const manifest = existingManifest ?? this.emptyManifest()
     const result = await this.reconcile(manifest, memoryPaths, existingManifest === undefined, pathToId =>
       this.sceneEdgesFrom(edgeMembers, pathToId))
-    return { ...result, archived, inherited }
+    return { ...result, archived, inherited, deferred }
   }
 
   /**
@@ -634,10 +652,13 @@ export class MemoryGraphWriter {
   /**
    * Refine one scene document (title/cues). A manual refinement marks the scene
    * `origin: mixed` so the next derived sync keeps it even when clustering
-   * changes. The manifest topology is untouched; membership stays derived.
-   * Refining an archived scene revives it (the archived mark is cleared).
+   * changes. `memberPaths` is the guardian's semantic membership decision: it
+   * rewrites `sourceRefs` and rebuilds `has_member` edges, and survives every
+   * later derived sync (curated membership is authoritative). An empty array
+   * clears membership (the next sync archives the scene). Refining an archived
+   * scene revives it (the archived mark is cleared).
    */
-  async updateScene(sceneId: string, patch: { title?: string; cues?: string }): Promise<{ path: string; updated: boolean }> {
+  async updateScene(sceneId: string, patch: { title?: string; cues?: string; memberPaths?: string[] }): Promise<{ path: string; updated: boolean; members?: number }> {
     if (!isSafeMemorySlug(sceneId)) {
       throw new MemoryGraphWriterError('unsafe-path', `scene id is not a safe file name: ${JSON.stringify(sceneId)}`)
     }
@@ -656,6 +677,21 @@ export class MemoryGraphWriter {
       )
     }
     const cues = patch.cues?.trim() ?? body
+    let memberPaths: string[] | undefined
+    if (patch.memberPaths !== undefined) {
+      if (!Array.isArray(patch.memberPaths)) {
+        throw new MemoryGraphWriterError('invalid-option', 'scene memberPaths must be an array of memory document paths')
+      }
+      memberPaths = [...new Set(patch.memberPaths.map(path => path.trim()))].sort()
+      for (const member of memberPaths) {
+        if (!isSafeRelativePath(member) || !member.toLowerCase().endsWith('.md')) {
+          throw new MemoryGraphWriterError('unsafe-path', `scene member path is not a safe .md path: ${JSON.stringify(member)}`)
+        }
+        if (!(await this.isFile(join(this.memoryPath, ...member.split('/'))))) {
+          throw new MemoryGraphWriterError('missing-memory-document', `scene member document ${member} does not exist`)
+        }
+      }
+    }
     // parseSimpleYaml reads scalars as strings; the graph loader needs a real
     // boolean for internalizable, so coerce it back before re-serializing.
     const fields: YamlRecord = {
@@ -663,10 +699,22 @@ export class MemoryGraphWriter {
       title,
       origin: 'mixed',
       internalizable: front.internalizable === true || front.internalizable === 'true',
+      ...(memberPaths === undefined ? {} : { sourceRefs: memberPaths.map(member => `${this.memoryRoot}/${member}`) }),
     }
     if (fields.status === 'archived') delete fields.status
     await writeFileAtomic(absolute, `---\n${stringifySimpleYaml(fields)}---\n\n${cues}\n`)
-    return { path: rel, updated: true }
+    if (memberPaths !== undefined) {
+      // Rebuild has_member edges from every scene document's recorded membership.
+      const documents = await this.readSceneDocuments()
+      const memoryPaths = new Set(await this.scanMemoryPaths())
+      const edgeMembers = new Map<string, string[]>()
+      for (const doc of documents.values()) {
+        edgeMembers.set(doc.id, doc.memberPaths.filter(member => memoryPaths.has(`${this.memoryRoot}/${member}`)))
+      }
+      const manifest = (await this.tryLoadManifest()) ?? this.emptyManifest()
+      await this.reconcile(manifest, memoryPaths, false, pathToId => this.sceneEdgesFrom(edgeMembers, pathToId))
+    }
+    return { path: rel, updated: true, ...(memberPaths === undefined ? {} : { members: memberPaths.length }) }
   }
 
   /** Current scene documents with their member edges (derived view listing). */
@@ -706,6 +754,23 @@ export class MemoryGraphWriter {
       })
     }
     return scenes
+  }
+
+  /**
+   * Member paths of every live curated scene (origin other than `ai`, not
+   * archived). These documents already have a semantic home decided by the
+   * guardian: derived clustering takes them OUT of its input so drafts never
+   * re-list curated members into mixed candidate scenes. New entries about a
+   * curated topic surface as unassigned for the guardian's semantic merge.
+   */
+  async curatedMemberPaths(): Promise<Set<string>> {
+    const documents = await this.readSceneDocuments()
+    const paths = new Set<string>()
+    for (const doc of documents.values()) {
+      if (doc.origin === 'ai' || doc.archived) continue
+      for (const member of doc.memberPaths) paths.add(member)
+    }
+    return paths
   }
 
   private async scanMemoryPaths(): Promise<string[]> {

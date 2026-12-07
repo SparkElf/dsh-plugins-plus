@@ -60,7 +60,7 @@ description: 个人记忆系统的统一入口。记忆守护会话、记忆抽�
 4. 评估并晋升 SOP：有效且可复用才沉淀为技能，技能写成功后再删除 SOP；
 5. 扫描收尾调用 `memory_rule_governance` 整批提交治理观测并应用提权/强制决策（纯计数，决策是 AGENTS.md 内化候选证据）；拿不准的归因退回 unattributed，告诉主人确认后以显式 ruleId 重提；
 6. 通用必须内化：按 [references/guardian.md](references/guardian.md)「AGENTS.md 内化」把严格通用或计数超阈+较通用的条目 curate 进 AGENTS.md 守护区（`memory_agents_md`）；
-7. 场景图谱：**场景=语义主题**（项目/领域/任务事件），禁类型名（踩坑记录/事实记录/偏好/教训/SOP/记忆日志等）作场景标题，类型只是过滤 facet。`memory_scenes(sync)` 聚类生成/更新场景派生视图（sourceSession+共享语义 entities/tags+7 天时间窗，类型词不参与聚类；单簇上限 12 成员超限拆分，未归属走宽松残余聚类；精炼场景自动继承后继簇，空场景自动归档）；sync 后逐个 `memory_scenes(update)` 把草稿标题精修为语义主题并补中英别名 cues；未归属 ≥5 时按内容主题 `memory_scenes(create)` 主动新建场景；过宽场景主动拆细（单场景 ≤12 成员）；跨场景关联用 kg_add 总图 links；
+7. 场景图谱：**场景=语义主题**（项目/领域/任务事件），禁类型名（踩坑记录/事实记录/偏好/教训/SOP/记忆日志等）作场景标题，类型只是过滤 facet。**成员归属以内容语义为准**：sourceSession/共享 tags/entities 只是候选召回，不作归属判据。`memory_scenes(sync)` 聚类生成/更新场景派生视图（7 天时间窗+内容相似下限，类型词不参与聚类；单簇上限 12 成员超限拆分，未归属走宽松残余聚类；**精炼场景成员以 sourceRefs 为权威，sync 不覆写**，重叠结构簇记入 deferred 留守护语义并入，空场景自动归档）；sync 后**逐场景逐成员审归属**（`memory_scenes(get)` 读成员正文判断是否真属于该主题），不匹配者 `memory_scenes(update, memberPaths)` 重归组或 `memory_scenes(create)` 新建主题；草稿逐个 `memory_scenes(update)` 精修为语义主题标题并补中英别名 cues；deferred/未归属新条目按内容语义并入或新建，未归属 ≥5 时主动按内容主题 create；过宽场景主动拆细（单场景 ≤12 成员）；跨场景关联用 kg_add 总图 links；
 8. 写审计（含治理决策摘要），并用个人 scope 的 Git 提交作为 dream 前后恢复点；用户开启了 Git 远程备份时，再按 [references/remote-backup.md](references/remote-backup.md) 推送到 origin（默认关闭，不自动推送）。
  
  细节（读什么、怎么合并、怎么写标题、隐私边界、Git 恢复点命令）见 [references/guardian.md](references/guardian.md)；远程备份的开关读法与推送约束见 [references/remote-backup.md](references/remote-backup.md)。
