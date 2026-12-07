@@ -79,6 +79,9 @@ export const MEMORY_SOURCE_LABEL_FALLBACK = '历史会话'
 /** Marker that starts one entry inside a multi-entry memory document. */
 export const MEMORY_ENTRY_MARKER = '<!-- memory:entry -->'
 
+/** Marker that starts the human-readable ## Sources section of a per-entry file. */
+export const MEMORY_SOURCES_MARKER = '<!-- memory:sources -->'
+
 /** Fields every memory entry carries. */
 export interface MemoryEntry {
   id: string
