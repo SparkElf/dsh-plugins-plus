@@ -76,6 +76,12 @@ export interface GraphNodeAttributes {
   authority: MemoryAuthority; internalizable: boolean
   origin: MemoryOrigin; reviewStatus: MemoryReviewStatus
   tags: string[]; sourceRefs: string[]
+  /**
+   * Lifecycle state declared in front matter (e.g. `archived` for a scene with
+   * no resolvable members). Absent when the document declares none; it is not
+   * the review lifecycle and carries no enum contract here.
+   */
+  status?: string
 }
 
 /** A node as loaded: attributes plus where its body lives and whether it was found. */
@@ -549,6 +555,7 @@ const parseFrontMatter = (source: string, options: FrontMatterOptions): ParsedNo
   const reviewStatus = enumValue(entries.get('reviewStatus'), REVIEW_STATUSES, DEFAULT_REVIEW_STATUS, 'reviewStatus', errors)
   const tags = stringArrayValue(entries.get('tags'), [], 'tags', errors)
   const sourceRefs = stringArrayValue(entries.get('sourceRefs'), [], 'sourceRefs', errors)
+  const status = scalarString(entries.get('status'), 'status', errors)
 
   if (errors.length > 0 || id === undefined || title === undefined) {
     return {
@@ -558,7 +565,7 @@ const parseFrontMatter = (source: string, options: FrontMatterOptions): ParsedNo
     }
   }
   return {
-    attributes: { id, type, title, authority, internalizable, origin, reviewStatus, tags, sourceRefs },
+    attributes: { id, type, title, authority, internalizable, origin, reviewStatus, tags, sourceRefs, ...(status === undefined ? {} : { status }) },
     body: block.body,
     issues: [],
   }

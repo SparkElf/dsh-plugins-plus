@@ -11,7 +11,7 @@
  * @module @sparkelf/dsh-knowledge-base/client/graph/graphGrouping
  */
 
-import type { KnowledgeGraphLink, KnowledgeGraphTopic } from '../../graphTypes.ts'
+import type { KnowledgeGraphLink, KnowledgeGraphNode, KnowledgeGraphTopic } from '../../graphTypes.ts'
 
 /** The relation label that expresses scene membership (nesting, not a line). */
 export const SCENE_MEMBER_LINK = 'has_member'
@@ -45,6 +45,45 @@ const TYPE_ORDER = ['preference', 'lesson', 'pitfall', 'fact', 'SOP', '记忆日
 /** A scene topic: a `scenes/` document or a node tagged `scene`. */
 export function isSceneTopic(topic: KnowledgeGraphTopic): boolean {
   return topic.path.split('/').includes('scenes') || topic.tags.includes('scene')
+}
+
+/**
+ * An archived scene: the guardian retired it (zero resolvable members), so it
+ * is no longer a live container. The graph UI has no "include archived" toggle;
+ * archived scenes are hidden from the rail tree and the canvas alike.
+ */
+export function isArchivedScene(topic: KnowledgeGraphTopic): boolean {
+  return isSceneTopic(topic) && topic.status === 'archived'
+}
+
+/**
+ * Drop archived scene topics (and any link touching them) from one graph's
+ * payload before the tree groups it or the canvas receives it.
+ *
+ * Members an archived scene still claims fall back to their type directory:
+ * they are live fragments and must not disappear with the retired container.
+ * Counts follow the surviving rows so the rail's trailing metrics stay honest.
+ * A graph without archived scenes is returned unchanged.
+ */
+export function withoutArchivedScenes(graph: KnowledgeGraphNode): KnowledgeGraphNode {
+  const archived = new Set(graph.topics.filter(isArchivedScene).map(topic => topic.id))
+  if (archived.size === 0) return graph
+  const topics = graph.topics.filter(topic => !archived.has(topic.id))
+  const links = graph.links.filter(link => !archived.has(link.a) && !archived.has(link.b))
+  const droppedDocuments = graph.topics
+    .filter(topic => archived.has(topic.id))
+    .reduce((total, topic) => total + topic.documents.length, 0)
+  return {
+    ...graph,
+    topics,
+    links,
+    counts: {
+      ...graph.counts,
+      topics: topics.length,
+      links: links.length,
+      documents: graph.counts.documents - droppedDocuments,
+    },
+  }
 }
 
 /** The folder a fragment groups by when no scene claims it. */
