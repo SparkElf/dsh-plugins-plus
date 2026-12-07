@@ -376,6 +376,10 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
         + 'and seeds the SQLite governance authority (kb_rule_governance) from the legacy rule-governance.json. '
         + 'Also refreshes the human-readable Sources section of already-migrated files to the current format '
         + '(settings locale, evidence quotes without raw session-id/seq pointers, short supersedes ids); body bytes stay untouched. '
+        + 'Recovers clean orphans (zero-frontmatter per-entry files whose SQLite authority row is missing): derives each entry '
+        + 'from body + Sources evidence, populates kb_memory_meta without touching file bytes, skips tombstoned entries, '
+        + 'and resolves supersede chains so superseded entries are never resurrected active; unrecoverable fields take '
+        + 'conservative defaults recorded in recoveryNotes. '
         + 'Idempotent and rollback-safe: changed files are backed up first and the backup dir is returned. '
         + 'Call with rollback=<backupDir> to restore the pre-migration files. Does not touch knowledge documents or graphs.',
       parameters: {

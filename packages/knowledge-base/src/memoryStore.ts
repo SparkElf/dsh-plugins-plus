@@ -37,8 +37,9 @@
 
 import { copyFile, mkdir, readFile, readdir, rmdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { stringifySimpleYaml, writeFileAtomic } from './memoryBindings.ts'
+import { parseSimpleYaml, stringifySimpleYaml, writeFileAtomic } from './memoryBindings.ts'
 import { MEMORY_MIGRATE_BACKUP_PREFIX } from './viewMetadata.ts'
+import { recoverMemoryEntryFromCleanFile, type MemoryEntryRecoveryHints } from './memoryRecovery.ts'
 import {
   memoryEntryTitle,
   memorySourcesLines,
@@ -48,6 +49,7 @@ import {
 } from './memoryDisplay.ts'
 import {
   MEMORY_ENTRY_MARKER,
+  MEMORY_SOURCES_MARKER,
   assertValidMemoryEntry,
   isSafeMemorySlug,
   isSopStatus,
@@ -120,8 +122,21 @@ export function isPerEntryPath(relPath: string): boolean {
 export function entryIsActive(entry: { status?: string }): boolean {
   return entry.status === undefined || entry.status === 'active'
 }
+
+/** 把 Sources 的替代显示（短 id / 标题 / 完整 id）解析成唯一 entry id；歧义即未解析。 */
+function resolveSupersedesDisplay(display: string, universe: ReadonlyMap<string, AnyMemoryEntry>): string | undefined {
+  const trimmed = display.trim()
+  if (universe.has(trimmed)) return trimmed
+  if (/^mem-[0-9a-f]{8}$/iu.test(trimmed)) {
+    const matches = [...universe.keys()].filter(id => id.toLowerCase().startsWith(trimmed.toLowerCase()))
+    return matches.length === 1 ? matches[0] : undefined
+  }
+  const byTitle = [...universe.values()].filter(entry => memoryEntryTitle(entry) === trimmed)
+  return byTitle.length === 1 ? byTitle[0]!.id : undefined
+}
+
 /** per-entry 文件里「## Sources」段的界定 marker，读取时剥离以免回写累积。 */
-export const MEMORY_SOURCES_MARKER = '<!-- memory:sources -->'
+export { MEMORY_SOURCES_MARKER }
 
 /**
  * 元信息权威 seam（SQLite kb_memory_meta）。注入后 md 降噪为零 frontmatter 的
@@ -1261,10 +1276,21 @@ export class MemoryStore {
    *   元信息权威。
    * - 已迁移文件的 ## Sources 段随迁移刷新为当前格式（locale/证据可读化/短 supersedes）：
    *   只重渲染 Sources，正文保持原字节；渲染结果与磁盘一致时不重写、不计数（幂等）。
+   * - 干净孤儿恢复：零 frontmatter 且 SQLite 权威缺失的 per-entry 存量（写入非原子或
+   *   索引库丢行的历史产物），从 body+Sources 证据（可选 git/快照 hints）推导 entry 并
+   *   populate 权威行；只写 SQLite，不动文件字节；tombstone 跳过，替代链解析后
+   *   superseded 不复活。不可恢复字段用保守默认并记入 recoveryNotes 审计。
    * - 幂等：汇总已删、per-entry 干净且格式一致时返回 migrated 0、不产生备份。
    *   可回滚：{@link rollbackMigration} 按备份清单精确还原（含被删除的汇总文件）。
    */
-  async migrateToPerEntry(): Promise<{ migrated: number; perType: Record<PerEntryMemoryType, number>; backupDir?: string }> {
+  async migrateToPerEntry(options: { recoveryHints?: ReadonlyMap<string, MemoryEntryRecoveryHints> } = {}): Promise<{
+    migrated: number
+    perType: Record<PerEntryMemoryType, number>
+    recovered: number
+    recoveredPerType: Record<PerEntryMemoryType, number>
+    recoveryNotes: string[]
+    backupDir?: string
+  }> {
     const perType: Record<PerEntryMemoryType, number> = { preference: 0, lesson: 0, fact: 0 }
     const stamp = this.now().replace(/[:.]/gu, '-')
     const backupRel = migrateBackupRel(stamp)
@@ -1353,6 +1379,11 @@ export class MemoryStore {
       }
     }
 
+    // 干净孤儿恢复（仅 seam 模式；兼容模式 frontmatter 仍是权威，无 SQLite 可 populate）。
+    const recovery = this.meta === undefined
+      ? { recovered: 0, recoveredPerType: { preference: 0, lesson: 0, fact: 0 } as Record<PerEntryMemoryType, number>, recoveryNotes: [] as string[] }
+      : await this.recoverOrphanEntries(options.recoveryHints)
+
     // 旧类型目录搬空后移除（非空/缺失则保留，下次迁移继续）。
     try {
       await rmdir(this.absolute('pitfall'))
@@ -1360,10 +1391,137 @@ export class MemoryStore {
       // ENOTEMPTY/ENOENT: keep whatever is still there.
     }
 
-    if (!touched) return { migrated: 0, perType }
+    if (!touched) return { migrated: 0, perType, ...recovery }
     await mkdir(backupDir, { recursive: true })
     await writeFileAtomic(join(backupDir, 'manifest.json'), `${JSON.stringify({ createdAt: this.now(), created, overwritten }, null, 2)}\n`)
-    return { migrated: perType.preference + perType.lesson + perType.fact, perType, backupDir: backupRel }
+    return { migrated: perType.preference + perType.lesson + perType.fact, perType, ...recovery, backupDir: backupRel }
+  }
+
+  /**
+   * 恢复干净孤儿：per-entry 目录里零 frontmatter 且 SQLite 权威缺失的文件。
+   * 只写权威行，不动文件字节；tombstone 跳过；替代链解析后 superseded 不复活。
+   */
+  private async recoverOrphanEntries(hints?: ReadonlyMap<string, MemoryEntryRecoveryHints>): Promise<{
+    recovered: number
+    recoveredPerType: Record<PerEntryMemoryType, number>
+    recoveryNotes: string[]
+  }> {
+    const meta = this.meta!
+    const recoveredPerType: Record<PerEntryMemoryType, number> = { preference: 0, lesson: 0, fact: 0 }
+    const recoveryNotes: string[] = []
+    const metaById = await meta.listEntries()
+    const tombstoned = await this.readTombstonedIds()
+    const universe = new Map<string, AnyMemoryEntry>(metaById)
+    type RecoverableEntry = Extract<AnyMemoryEntry, { type: PerEntryMemoryType }>
+    interface Candidate { relPath: string; type: PerEntryMemoryType; entry: RecoverableEntry; supersedesDisplay?: string; notes: string[] }
+    const candidates: Candidate[] = []
+    for (const dir of ['preference', 'lesson', 'fact', 'pitfall'] as const) {
+      const type: PerEntryMemoryType = dir === 'pitfall' ? 'lesson' : dir
+      let names: string[] = []
+      try {
+        names = (await readdir(this.absolute(dir), { withFileTypes: true }))
+          .filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
+          .map(entry => entry.name).sort()
+      } catch (error) {
+        if (!isErrnoCode(error, 'ENOENT') && !isErrnoCode(error, 'ENOTDIR')) throw error
+      }
+      for (const name of names) {
+        const id = name.slice(0, -3)
+        const relPath = `${dir}/${name}`
+        const metaEntry = metaById.get(id)
+        if (metaEntry !== undefined) {
+          if (normalizeMemoryType(metaEntry.type) !== type) recoveryNotes.push(`${relPath}: skipped (meta type mismatch)`)
+          continue
+        }
+        if (tombstoned.has(id)) {
+          recoveryNotes.push(`${relPath}: skipped (tombstoned)`)
+          continue
+        }
+        const absolute = this.absolute(relPath)
+        const text = await readFile(absolute, 'utf8')
+        // frontmatter 文件由主迁移循环处理；这里只接管干净布局的孤儿。
+        if (!isCleanMemoryFile(text)) continue
+        const info = await stat(absolute)
+        const hint = hints?.get(relPath)
+        const recovered = recoverMemoryEntryFromCleanFile(type, id, text, {
+          ...(hint === undefined ? {} : { hints: hint }),
+          fallbackCreatedAt: info.mtime.toISOString(),
+          locale: this.locale,
+        })
+        if (recovered.entry === undefined) {
+          recoveryNotes.push(`${relPath}: unrecoverable (${recovered.notes.join('; ')})`)
+          continue
+        }
+        candidates.push({
+          relPath,
+          type,
+          entry: recovered.entry as RecoverableEntry,
+          ...(recovered.supersedesDisplay === undefined ? {} : { supersedesDisplay: recovered.supersedesDisplay }),
+          notes: recovered.notes,
+        })
+        universe.set(id, recovered.entry)
+      }
+    }
+    // 替代指针：权威行 supersedes + 孤儿 Sources 替代（短 id/标题解析成完整 id）。
+    const pointers: Array<{ from: string; to: string; createdAt: string }> = []
+    for (const [id, entry] of metaById) {
+      if (entry.supersedes !== undefined && entry.supersedes !== '') pointers.push({ from: id, to: entry.supersedes, createdAt: entry.createdAt })
+    }
+    for (const candidate of candidates) {
+      if (candidate.supersedesDisplay !== undefined) {
+        const resolved = resolveSupersedesDisplay(candidate.supersedesDisplay, universe)
+        if (resolved === undefined) {
+          candidate.notes.push(`supersedes=unresolved(${candidate.supersedesDisplay})`)
+        } else {
+          candidate.entry = { ...candidate.entry, supersedes: resolved }
+        }
+      }
+      if (candidate.entry.supersedes !== undefined && candidate.entry.supersedes !== '') {
+        pointers.push({ from: candidate.entry.id, to: candidate.entry.supersedes, createdAt: candidate.entry.createdAt })
+      }
+    }
+    // 入向替代链：同一目标多个指针时取 createdAt 最新者（真实后继）。
+    const supersededBy = new Map<string, { id: string; createdAt: string }>()
+    for (const pointer of pointers) {
+      const current = supersededBy.get(pointer.to)
+      if (current === undefined || pointer.createdAt > current.createdAt) supersededBy.set(pointer.to, { id: pointer.from, createdAt: pointer.createdAt })
+    }
+    let recovered = 0
+    for (const candidate of candidates) {
+      const incoming = supersededBy.get(candidate.entry.id)
+      if (incoming !== undefined && incoming.id !== candidate.entry.id) {
+        candidate.entry = { ...candidate.entry, status: 'superseded', supersededBy: incoming.id }
+        candidate.notes.push(`status=superseded(chain from ${incoming.id})`)
+      }
+      try {
+        assertValidMemoryEntry(candidate.entry)
+        await meta.putEntry(candidate.entry, candidate.relPath)
+      } catch (error) {
+        recoveryNotes.push(`${candidate.relPath}: failed (${error instanceof Error ? error.message : String(error)})`)
+        continue
+      }
+      recoveredPerType[candidate.type] += 1
+      recovered += 1
+      recoveryNotes.push(`${candidate.relPath}: ${candidate.notes.join('; ')}`)
+    }
+    return { recovered, recoveredPerType, recoveryNotes }
+  }
+
+  /** 遗忘记录里的 tombstone id 集合；用户主动忘记的条目不得被恢复复活。 */
+  private async readTombstonedIds(): Promise<Set<string>> {
+    const ids = new Set<string>()
+    const doc = await this.readDocument(MEMORY_FORGET_FILE)
+    if (!doc.exists) return ids
+    for (const block of doc.text.split(MEMORY_FORGET_MARKER).slice(1)) {
+      const lines = block.replace(/^\s+/u, '').split(/\r?\n/u)
+      if (lines[0]?.trim() !== '---') continue
+      const closing = lines.findIndex((line, index) => index > 0 && line.trim() === '---')
+      if (closing < 0) continue
+      const record = parseSimpleYaml(lines.slice(1, closing).join('\n'))
+      const id = record.id
+      if (typeof id === 'string' && id.trim() !== '') ids.add(id)
+    }
+    return ids
   }
 
   /**

@@ -9,6 +9,8 @@
  *   1. 把旧 per-entry/聚合 md 重写成零 frontmatter 干净布局（正文 + ## Sources）；
  *   2. populate SQLite 元信息权威 kb_memory_meta（entry_json，含 status/superseded_by 列升级）；
  *   2b. pitfall→lesson 改名：旧 pitfall/<id>.md 先备份再搬成 lesson/<id>.md（type 重写）；
+ *   2c. 干净孤儿恢复：零 frontmatter 且无权威行的存量，从 body+Sources+git 首提交时间推导
+ *       entry 并 populate（只写 SQLite，不动文件字节；tombstone 跳过；superseded 不复活）；
  *   3. 旧汇总文件（偏好.md/踩坑.md/事实.md）先备份再删除（存储改纯 per-entry）；
  *   4. 治理计数从 rule-governance.json 迁到 SQLite kb_rule_governance（JSON 降为兼容回退）。
  * 幂等、可回滚：被改写的旧文件先备份，返回 backupDir；`--rollback <backupDir> --apply` 精确还原。
@@ -16,7 +18,7 @@
  * 记忆根 = <actual-root>/personal/<user>/个人记忆图谱。本脚本不触碰知识文档与图谱。
  * Node 24 可直接 import TS；Node 22.19 需 --experimental-strip-types，本 wrapper 自动重 exec。
  */
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { readFile, readdir } from 'node:fs/promises'
@@ -91,11 +93,13 @@ function parseArgs(argv) {
  * 只读扫描：统计待迁移文件。汇总文件只要存在就会被删除（无论是否已降噪），
  * per-entry 文件按是否仍带 frontmatter（含 entry marker）计数；旧 pitfall/
  * 目录的全部文件都待改名搬成 lesson/（无论是否已降噪）。
+ * 另扫干净孤儿：零 frontmatter 且 SQLite 权威缺失（或类型不符）的 per-entry 文件，
+ * 迁移的恢复遍会从 body+Sources+git 证据推导并 populate。
  */
-async function scanLegacy(memoryRoot, marker) {
+async function scanLegacy(memoryRoot, marker, metaById) {
   const aggregates = ['偏好.md', '踩坑.md', '事实.md']
   const dirs = ['preference', 'lesson', 'pitfall', 'fact']
-  const legacy = { aggregates: [], perEntry: [], pitfallRename: [] }
+  const legacy = { aggregates: [], perEntry: [], pitfallRename: [], cleanOrphans: [] }
   const hasMarker = async (path) => {
     try { return (await readFile(path, 'utf8')).includes(marker) } catch { return false }
   }
@@ -109,11 +113,33 @@ async function scanLegacy(memoryRoot, marker) {
     let names = []
     try { names = (await readdir(join(memoryRoot, dir))).filter(name => name.toLowerCase().endsWith('.md')) } catch { continue }
     for (const name of names) {
+      const id = name.slice(0, -3)
+      const meta = metaById?.get(id)
+      const metaType = meta === undefined ? undefined : (meta.type === 'pitfall' ? 'lesson' : meta.type)
+      const dirType = dir === 'pitfall' ? 'lesson' : dir
+      const orphan = meta === undefined || metaType !== dirType
       if (dir === 'pitfall') legacy.pitfallRename.push(`${dir}/${name}`)
       else if (await hasMarker(join(memoryRoot, dir, name))) legacy.perEntry.push(`${dir}/${name}`)
+      else if (orphan && dir !== 'pitfall') legacy.cleanOrphans.push(`${dir}/${name}`)
     }
   }
   return legacy
+}
+
+/**
+ * git 首提交时间（--diff-filter=A --follow 的最早一条）作为 createdAt 证据。
+ * 仓库不存在/文件未跟踪时返回 undefined（store 回退 Sources 时间/文件 mtime）。
+ */
+function gitFirstAddIso(memoryRoot, relPath) {
+  try {
+    const out = execFileSync('git', ['log', '--diff-filter=A', '--follow', '--format=%aI', '--', relPath], {
+      cwd: memoryRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    const lines = out.split('\n').filter(Boolean)
+    return lines.length > 0 ? lines[lines.length - 1] : undefined
+  } catch {
+    return undefined
+  }
 }
 
 async function main() {
@@ -134,16 +160,25 @@ async function main() {
   }
 
   if (!args.apply) {
-    const legacy = await scanLegacy(memoryRoot, types.MEMORY_ENTRY_MARKER)
-    const report = { dryRun: true, memoryRoot, indexPath, legacyAggregates: legacy.aggregates, legacyPerEntry: legacy.perEntry, pitfallRename: legacy.pitfallRename, wouldMigrate: legacy.aggregates.length + legacy.perEntry.length + legacy.pitfallRename.length }
-    console.log(args.json ? JSON.stringify(report, null, 2) : `dry-run: ${report.wouldMigrate} 个文件待迁移（汇总 ${legacy.aggregates.length} 个将备份后删除，per-entry ${legacy.perEntry.length} 个待降噪，pitfall→lesson 改名 ${legacy.pitfallRename.length} 个）。加 --apply 执行。`)
+    const metaById = await fts.listMemoryEntryMeta(indexPath, args.user)
+    const legacy = await scanLegacy(memoryRoot, types.MEMORY_ENTRY_MARKER, metaById)
+    const report = { dryRun: true, memoryRoot, indexPath, legacyAggregates: legacy.aggregates, legacyPerEntry: legacy.perEntry, pitfallRename: legacy.pitfallRename, cleanOrphans: legacy.cleanOrphans, wouldMigrate: legacy.aggregates.length + legacy.perEntry.length + legacy.pitfallRename.length, wouldRecover: legacy.cleanOrphans.length }
+    console.log(args.json ? JSON.stringify(report, null, 2) : `dry-run: ${report.wouldMigrate} 个文件待迁移（汇总 ${legacy.aggregates.length} 个将备份后删除，per-entry ${legacy.perEntry.length} 个待降噪，pitfall→lesson 改名 ${legacy.pitfallRename.length} 个），干净孤儿 ${report.wouldRecover} 个待恢复 populate。加 --apply 执行。`)
     return
   }
 
-  const md = await memoryStore.migrateToPerEntry()
+  // 恢复 hints：对无权威行的干净文件取 git 首提交时间作 createdAt 证据。
+  const metaById = await fts.listMemoryEntryMeta(indexPath, args.user)
+  const legacy = await scanLegacy(memoryRoot, types.MEMORY_ENTRY_MARKER, metaById)
+  const recoveryHints = new Map()
+  for (const rel of legacy.cleanOrphans) {
+    const createdAt = gitFirstAddIso(memoryRoot, rel)
+    if (createdAt !== undefined) recoveryHints.set(rel, { createdAt })
+  }
+  const md = await memoryStore.migrateToPerEntry({ recoveryHints })
   const governance = await govMod.migrateGovernanceToSqlite({ indexPath, usersRoot: args.usersRoot ?? join(args.actualRoot, '.memory', 'users'), userId: args.user })
   const report = { action: 'migrate', memoryRoot, indexPath, ...md, governance }
-  console.log(args.json ? JSON.stringify(report, null, 2) : `迁移完成：md ${md.migrated} 条（preference ${md.perType.preference} / lesson ${md.perType.lesson} / fact ${md.perType.fact}），治理 ${governance.migrated} 条${governance.skipped ? '（已有权威，跳过）' : ''}${md.backupDir ? `，备份 ${md.backupDir}` : ''}。`)
+  console.log(args.json ? JSON.stringify(report, null, 2) : `迁移完成：md ${md.migrated} 条（preference ${md.perType.preference} / lesson ${md.perType.lesson} / fact ${md.perType.fact}），干净孤儿恢复 ${md.recovered} 条（preference ${md.recoveredPerType.preference} / lesson ${md.recoveredPerType.lesson} / fact ${md.recoveredPerType.fact}），治理 ${governance.migrated} 条${governance.skipped ? '（已有权威，跳过）' : ''}${md.backupDir ? `，备份 ${md.backupDir}` : ''}。`)
 }
 
 main().catch(error => { console.error(error instanceof Error ? error.message : String(error)); process.exit(1) })
