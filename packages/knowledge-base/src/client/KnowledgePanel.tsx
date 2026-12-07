@@ -696,6 +696,15 @@ export function KnowledgePanel(props: KnowledgePanelProps) {
   const search = useKnowledgeSearch(state.kind === 'ready' ? state.config.mountPoint : '')
 
   /**
+   * Personal edition: no DataOps backend is configured, so the tree belongs to one
+   * operator and prints only their personal content, flush at the top.
+   *
+   * `backendConfigured` is the Host's own answer (`isTeamDeployment`), not a client
+   * guess from the storage mode: a team deployment may also store locally.
+   */
+  const personalEdition = state.kind === 'ready' && state.config.backendConfigured === false
+
+  /**
    * Whether the Host verified that this caller may manage grants.
    *
    * Read from the status the Host sent, never computed here: the permission is the
@@ -715,7 +724,11 @@ export function KnowledgePanel(props: KnowledgePanelProps) {
   // the tree may see and manage their own memory page.
   const canSeeMemory = permissionKeys === undefined || hasPermission('kb:file:read')
   const canSeeTrash = permissionKeys === undefined || hasPermission('kb:file:delete')
-  const canSeeAudit = permissionKeys === undefined || hasPermission('kb:audit:read')
+  // Audit is a team-management surface: the personal edition has no review loop
+  // and no trail to administer, so the rail omits it and the refusal effect below
+  // resets a selection that predates the edition answer. The Host routes keep
+  // their own authorization; hiding the row is presentation, not the boundary.
+  const canSeeAudit = !personalEdition && (permissionKeys === undefined || hasPermission('kb:audit:read'))
   const canSeeSettings = permissionKeys === undefined || hasPermission('kb:config:manage')
     && (permissionKeys === undefined || hasPermission('kb:grant:manage'))
 
@@ -746,15 +759,6 @@ export function KnowledgePanel(props: KnowledgePanelProps) {
    * to put the id back. Kept as one value so the three drop entry points cannot disagree.
    */
   const callerId = state.kind === 'ready' ? state.status.caller?.userId : undefined
-
-  /**
-   * Personal edition: no DataOps backend is configured, so the tree belongs to one
-   * operator and prints only their personal content, flush at the top.
-   *
-   * `backendConfigured` is the Host's own answer (`isTeamDeployment`), not a client
-   * guess from the storage mode: a team deployment may also store locally.
-   */
-  const personalEdition = state.kind === 'ready' && state.config.backendConfigured === false
 
   const callerPath = useMemo((): { codes: readonly string[]; names: readonly string[] } | undefined => {
     const caller = state.kind === 'ready' ? state.status.caller : undefined

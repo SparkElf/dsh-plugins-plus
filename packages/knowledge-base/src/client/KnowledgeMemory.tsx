@@ -3,11 +3,13 @@
  *
  * The page is deliberately small and quiet. It answers four questions — is memory
  * on, what has been remembered, where did it come from, and how do I correct or
- * forget it — and it never exposes the machinery behind those answers. Rows show a
- * short title, a type, a human source label and a relative time; session ids,
- * tool names, paths, SOP lifecycle and JSON stay out of the surface. The switch
- * never flips on click: both directions open a confirmation, and only the
- * confirmation calls the Host.
+ * forget it — and it never exposes the machinery behind those answers. Rows are
+ * single-line: a short title with its type chip inline, a one-line source label,
+ * the update instant, and the privacy chip beside the row actions; session ids,
+ * tool names, paths, SOP lifecycle and JSON stay out of the surface. The settings
+ * live in one dialog behind the header's gear button, as flat divider-separated
+ * rows rather than inline cards. The switch never flips on click: both directions
+ * open a confirmation, and only the confirmation calls the Host.
  *
  * `KnowledgeMemory` owns the API state; `KnowledgeMemoryView` is the pure render
  * used by tests. Keeping the split means the table, the confirmation copy and the
@@ -17,6 +19,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Settings } from 'lucide-react'
 import { Button, Input, Modal, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import { KB_API_PREFIX, readKnowledgeJson } from '../api.ts'
 import {
@@ -153,12 +156,8 @@ export interface KnowledgeMemoryViewProps {
   intervalMax: number
   /** The number currently typed in the interval field. */
   intervalDraft: string
-  intervalBusy: boolean
   intervalError?: string
-  /** True after a successful save until the field changes again. */
-  intervalSaved: boolean
   onIntervalDraftChange: (value: string) => void
-  onSaveInterval: () => void
   /** Saved guardian subagent concurrency. */
   guardianMaxSubagents: number
   /** Allowed subagent bounds; reported by the host so the page never guesses. */
@@ -166,12 +165,18 @@ export interface KnowledgeMemoryViewProps {
   subagentsMax: number
   /** The number currently typed in the subagents field. */
   subagentsDraft: string
-  subagentsBusy: boolean
   subagentsError?: string
-  /** True after a successful save until the field changes again. */
-  subagentsSaved: boolean
   onSubagentsDraftChange: (value: string) => void
-  onSaveSubagents: () => void
+  /** Whether the settings dialog is open; the header's gear button opens it. */
+  settingsOpen: boolean
+  onOpenSettings: () => void
+  /** Close the dialog, discarding the numeric drafts back to the saved values. */
+  onCloseSettings: () => void
+  /** Footer save: validate and persist both numeric drafts in one call. */
+  onSaveSettings: () => void
+  settingsSaving: boolean
+  /** A refused save, reported at dialog level: one call writes both fields. */
+  settingsSaveError?: string
   /** Saved Git remote backup switch; off until the reader opts in. */
   gitRemoteEnabled: boolean
   gitRemoteBusy: boolean
@@ -332,11 +337,6 @@ function sourceLabel(t: (key: string) => string, entry: MemoryEntryView): string
   return sourcesOf(entry)[0]?.label ?? t('memorySourceUnknown')
 }
 
-/** The source instant the list shows. */
-function sourceAt(entry: MemoryEntryView): string | undefined {
-  return sourcesOf(entry)[0]?.at ?? entry.sourceAt ?? entry.sourceTime
-}
-
 /**
  * Merge the detail/update payload into the row the page already holds.
  *
@@ -457,6 +457,10 @@ export function KnowledgeMemoryView(props: KnowledgeMemoryViewProps): ReactNode 
   const sourcesCopy = MEMORY_SOURCES_COPY[sourcesLocale]
   const sourcesSep = sourcesLocale === 'en' ? ': ' : '：'
   const detailEvidence = (detail?.evidence ?? []).map(humanizeMemoryEvidence).filter(item => item !== '')
+  // The actions track reserves the promote button's width only when some visible
+  // row actually offers it, so every row and the toolbar share one column grid.
+  const promotable = props.promotionActions !== undefined
+    && visible.some(entry => canPromote(entry, props.promotion))
 
   return (
     <div className={styles.page} data-testid="memory-page">
@@ -478,11 +482,14 @@ export function KnowledgeMemoryView(props: KnowledgeMemoryViewProps): ReactNode 
           <span className={styles.switchState}>
             {props.enabled ? t('memoryEnabled') : t('memoryPaused')}
           </span>
-          <Switch
-            checked={props.enabled}
-            disabled={props.settingsLoading || props.toggleBusy}
-            onChange={(next: boolean) => { props.onToggleRequest(next) }}
-            label={t('memorySwitchLabel')}
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="memory-settings-open"
+            icon={<Settings size={14} strokeWidth={24 / 14} />}
+            aria-label={t('memorySettingsTitle')}
+            title={t('memorySettingsTitle')}
+            onClick={props.onOpenSettings}
           />
         </div>
       </header>
@@ -490,110 +497,6 @@ export function KnowledgeMemoryView(props: KnowledgeMemoryViewProps): ReactNode 
       {props.quickConfigError !== undefined && (
         <p className={styles.error} role="alert" data-testid="memory-quick-config-error">{props.quickConfigError}</p>
       )}
-
-      <section
-        className={styles.intervalRow}
-        data-testid="memory-interval"
-        data-saved-minutes={props.consolidationIntervalMinutes}
-      >
-        <div className={styles.intervalCopy}>
-          <span className={styles.intervalLabel}>{t('memoryIntervalLabel')}</span>
-          <span className={styles.intervalHint}>{t('memoryIntervalHint')}</span>
-        </div>
-        <div className={styles.intervalControls}>
-          <Input
-            type="number"
-            className={styles.intervalInput}
-            min={props.intervalMin}
-            max={props.intervalMax}
-            step={1}
-            value={props.intervalDraft}
-            disabled={props.intervalBusy || props.settingsLoading}
-            aria-label={t('memoryIntervalLabel')}
-            onChange={(event: { target: { value: string } }) => { props.onIntervalDraftChange(event.target.value) }}
-          />
-          <span className={styles.intervalUnit}>{t('memoryIntervalMinutes')}</span>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={props.intervalBusy || props.settingsLoading}
-            onClick={props.onSaveInterval}
-          >
-            {t('memorySaveInterval')}
-          </Button>
-          {props.intervalSaved && (
-            <span className={styles.intervalSaved} role="status">{t('memoryIntervalSaved')}</span>
-          )}
-        </div>
-        {props.intervalError !== undefined && (
-          <p className={styles.intervalError} role="alert">{props.intervalError}</p>
-        )}
-      </section>
-
-      <section
-        className={styles.intervalRow}
-        data-testid="memory-subagents"
-        data-saved-subagents={props.guardianMaxSubagents}
-      >
-        <div className={styles.intervalCopy}>
-          <span className={styles.intervalLabel}>{t('memorySubagentsLabel')}</span>
-          <span className={styles.intervalHint}>
-            {t('memorySubagentsHint').replace('{min}', String(props.subagentsMin)).replace('{max}', String(props.subagentsMax))}
-          </span>
-        </div>
-        <div className={styles.intervalControls}>
-          <Input
-            type="number"
-            className={styles.intervalInput}
-            min={props.subagentsMin}
-            max={props.subagentsMax}
-            step={1}
-            value={props.subagentsDraft}
-            disabled={props.subagentsBusy || props.settingsLoading}
-            aria-label={t('memorySubagentsLabel')}
-            onChange={(event: { target: { value: string } }) => { props.onSubagentsDraftChange(event.target.value) }}
-          />
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={props.subagentsBusy || props.settingsLoading}
-            onClick={props.onSaveSubagents}
-          >
-            {t('memorySaveSubagents')}
-          </Button>
-          {props.subagentsSaved && (
-            <span className={styles.intervalSaved} role="status">{t('memorySubagentsSaved')}</span>
-          )}
-        </div>
-        {props.subagentsError !== undefined && (
-          <p className={styles.intervalError} role="alert">{props.subagentsError}</p>
-        )}
-      </section>
-
-      <section
-        className={styles.intervalRow}
-        data-testid="memory-git-remote"
-        data-saved-git-remote={props.gitRemoteEnabled}
-      >
-        <div className={styles.intervalCopy}>
-          <span className={styles.intervalLabel}>{t('memoryGitRemoteLabel')}</span>
-          <span className={styles.intervalHint}>{t('memoryGitRemoteHint')}</span>
-        </div>
-        <div className={styles.intervalControls}>
-          <Switch
-            checked={props.gitRemoteEnabled}
-            disabled={props.gitRemoteBusy || props.settingsLoading}
-            onChange={(next: boolean) => { props.onToggleGitRemote(next) }}
-            label={t('memoryGitRemoteLabel')}
-          />
-          {props.gitRemoteSaved && (
-            <span className={styles.intervalSaved} role="status">{t('memoryGitRemoteSaved')}</span>
-          )}
-        </div>
-        {props.gitRemoteError !== undefined && (
-          <p className={styles.intervalError} role="alert">{props.gitRemoteError}</p>
-        )}
-      </section>
 
       {props.settingsError !== undefined && (
         <div className={styles.noticeRow} role="alert">
@@ -605,6 +508,10 @@ export function KnowledgeMemoryView(props: KnowledgeMemoryViewProps): ReactNode 
         <p className={styles.pausedNotice}>{t('memoryPausedNotice')}</p>
       )}
 
+      {/* The toolbar and the list share one containment context: the narrow
+          two-line degradation keys off the content column's own width, not the
+          viewport, so a folded rail or a wide sidebar changes the layout too. */}
+      <div className={styles.listArea} data-promotable={promotable ? 'true' : 'false'}>
       <div className={styles.toolbar}>
         <Input
           type="search"
@@ -710,54 +617,55 @@ export function KnowledgeMemoryView(props: KnowledgeMemoryViewProps): ReactNode 
         <p className={styles.notice} data-testid="memory-no-matches">{t('memoryNoMatches')}</p>
       )}
       {props.list.status === 'ready' && visible.length > 0 && (
-        <div className={styles.tableWrap}>
-          <table className={styles.table} aria-label={t('menu.memory')}>
-            <thead>
-              <tr>
-                <th>{t('memoryColumnMemory')}</th>
-                <th>{t('memoryColumnType')}</th>
-                <th>{t('memoryColumnSource')}</th>
-                <th>{t('memoryColumnUpdated')}</th>
-                <th>{t('memoryColumnPrivacy')}</th>
-                <th className={styles.actionsHead}>{t('memoryColumnActions')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map(entry => (
-                <tr key={entry.id} data-testid="memory-row">
-                  <td className={styles.memoryCell}>
-                    <button type="button" className={styles.memoryTitle} onClick={() => { props.onOpenDetail(entry) }}>
-                      {entry.title}
-                    </button>
-                    {promotionByMemory.get(entry.id) !== undefined && (
-                      <span
-                        className={styles.promotionChip}
-                        data-status={promotionByMemory.get(entry.id)?.status}
-                        title={promotionTargetLabel(t, promotionByMemory.get(entry.id)!)}
-                      >
-                        {t(promotionStatusKey(promotionByMemory.get(entry.id)?.status))}
-                      </span>
-                    )}
-                  </td>
-                  <td><span className={styles.typeChip}>{t(typeKey(entry.type))}</span></td>
-                  <td>
-                    <span className={styles.sourceLabel}>{sourceLabel(t, entry)}</span>
-                    <span className={styles.sourceTime}>{relativeTime(t, sourceAt(entry), props.locale)}</span>
-                    {sourcesOf(entry).length > 1 && (
-                      <span className={styles.sourceMore} title={t('memoryMoreSources').replace('{n}', String(sourcesOf(entry).length - 1))}>
-                        +{sourcesOf(entry).length - 1}
-                      </span>
-                    )}
-                  </td>
-                  <td className={styles.timeCell}>{relativeTime(t, entry.updatedAt, props.locale)}</td>
-                  <td><span className={styles.privacyChip}>{t(privacyKey(entry.privacy))}</span></td>
-                  <td className={styles.actionsCell}>{rowActions(t, entry, props)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className={styles.listGrid} role="table" aria-label={t('menu.memory')}>
+          <div className={styles.listHead} role="row">
+            <span role="columnheader" className={styles.headCell}>{t('memoryColumnMemory')}</span>
+            <span role="columnheader" className={styles.headCell}>{t('memoryColumnSource')}</span>
+            <span role="columnheader" className={styles.headCell}>{t('memoryColumnUpdated')}</span>
+            <span role="columnheader" className={styles.headCell + ' ' + styles.actionsHead}>{t('memoryColumnActions')}</span>
+          </div>
+          {visible.map(entry => (
+            <div key={entry.id} className={styles.listRow} role="row" data-testid="memory-row">
+              <span role="cell" className={styles.listMemoryCell}>
+                <button
+                  type="button"
+                  className={styles.memoryTitle}
+                  title={entry.title}
+                  onClick={() => { props.onOpenDetail(entry) }}
+                >
+                  {entry.title}
+                </button>
+                <span className={styles.typeChip}>{t(typeKey(entry.type))}</span>
+                {promotionByMemory.get(entry.id) !== undefined && (
+                  <span
+                    className={styles.promotionChip}
+                    data-status={promotionByMemory.get(entry.id)?.status}
+                    title={promotionTargetLabel(t, promotionByMemory.get(entry.id)!)}
+                  >
+                    {t(promotionStatusKey(promotionByMemory.get(entry.id)?.status))}
+                  </span>
+                )}
+              </span>
+              <span role="cell" className={styles.sourceCell}>
+                <span className={styles.sourceLabel} title={sourceLabel(t, entry)}>{sourceLabel(t, entry)}</span>
+                {sourcesOf(entry).length > 1 && (
+                  <span className={styles.sourceMore} title={t('memoryMoreSources').replace('{n}', String(sourcesOf(entry).length - 1))}>
+                    +{sourcesOf(entry).length - 1}
+                  </span>
+                )}
+              </span>
+              <span role="cell" className={styles.timeCell}>{relativeTime(t, entry.updatedAt, props.locale)}</span>
+              <span role="cell" className={styles.privacyCell}>
+                <span className={styles.privacyChip}>{t(privacyKey(entry.privacy))}</span>
+              </span>
+              <span role="cell" className={styles.listActionsCell} data-testid="memory-row-actions">
+                {rowActions(t, entry, props)}
+              </span>
+            </div>
+          ))}
         </div>
       )}
+      </div>
 
       {promotion !== undefined && (promotion.error !== undefined || promotion.notice !== undefined) && (
         <p
@@ -797,6 +705,136 @@ export function KnowledgeMemoryView(props: KnowledgeMemoryViewProps): ReactNode 
           </div>
         </section>
       )}
+
+      {/* The settings dialog: one panel of flat divider-separated rows, not one
+          card per setting. The numeric fields are drafts the footer save writes
+          in a single call; the two switches act immediately (enable still goes
+          through its confirmation, which stacks above this dialog). */}
+      <Modal
+        open={props.settingsOpen}
+        onClose={props.onCloseSettings}
+        title={t('memorySettingsTitle')}
+        closeLabel={t('memoryClose')}
+        className={styles.settingsDialog}
+        footer={(
+          <div className={styles.footer}>
+            <Button variant="outline" disabled={props.settingsSaving} onClick={props.onCloseSettings}>{t('memoryClose')}</Button>
+            <Button variant="primary" disabled={props.settingsSaving || props.settingsLoading} onClick={props.onSaveSettings}>{t('memorySave')}</Button>
+          </div>
+        )}
+      >
+        <div className={styles.settingsPanel} data-testid="memory-settings">
+          <div className={styles.settingsItem}>
+            <div className={styles.settingsRow}>
+              <span className={styles.settingsCopy}>
+                <span className={styles.settingsLabel}>{t('memoryEnableLabel')}</span>
+                <span className={styles.settingsHint} title={t('memoryHint')}>{t('memoryHint')}</span>
+              </span>
+              <span className={styles.settingsControl}>
+                <Switch
+                  checked={props.enabled}
+                  disabled={props.settingsLoading || props.toggleBusy}
+                  onChange={(next: boolean) => { props.onToggleRequest(next) }}
+                  label={t('memorySwitchLabel')}
+                />
+              </span>
+            </div>
+          </div>
+          <div
+            className={styles.settingsItem}
+            data-testid="memory-interval"
+            data-saved-minutes={props.consolidationIntervalMinutes}
+          >
+            <div className={styles.settingsRow}>
+              <span className={styles.settingsCopy}>
+                <label className={styles.settingsLabel} htmlFor="memory-interval-input">{t('memoryIntervalLabel')}</label>
+                <span className={styles.settingsHint} title={t('memoryIntervalHint')}>{t('memoryIntervalHint')}</span>
+              </span>
+              <span className={styles.settingsControl}>
+                <Input
+                  id="memory-interval-input"
+                  type="number"
+                  className={styles.intervalInput}
+                  min={props.intervalMin}
+                  max={props.intervalMax}
+                  step={1}
+                  value={props.intervalDraft}
+                  disabled={props.settingsLoading || props.settingsSaving}
+                  aria-label={t('memoryIntervalLabel')}
+                  onChange={(event: { target: { value: string } }) => { props.onIntervalDraftChange(event.target.value) }}
+                />
+                <span className={styles.intervalUnit}>{t('memoryIntervalMinutes')}</span>
+              </span>
+            </div>
+            {props.intervalError !== undefined && (
+              <p className={styles.settingsRowError} role="alert">{props.intervalError}</p>
+            )}
+          </div>
+          <div
+            className={styles.settingsItem}
+            data-testid="memory-subagents"
+            data-saved-subagents={props.guardianMaxSubagents}
+          >
+            <div className={styles.settingsRow}>
+              <span className={styles.settingsCopy}>
+                <label className={styles.settingsLabel} htmlFor="memory-subagents-input">{t('memorySubagentsLabel')}</label>
+                <span
+                  className={styles.settingsHint}
+                  title={t('memorySubagentsHint').replace('{min}', String(props.subagentsMin)).replace('{max}', String(props.subagentsMax))}
+                >
+                  {t('memorySubagentsHint').replace('{min}', String(props.subagentsMin)).replace('{max}', String(props.subagentsMax))}
+                </span>
+              </span>
+              <span className={styles.settingsControl}>
+                <Input
+                  id="memory-subagents-input"
+                  type="number"
+                  className={styles.intervalInput}
+                  min={props.subagentsMin}
+                  max={props.subagentsMax}
+                  step={1}
+                  value={props.subagentsDraft}
+                  disabled={props.settingsLoading || props.settingsSaving}
+                  aria-label={t('memorySubagentsLabel')}
+                  onChange={(event: { target: { value: string } }) => { props.onSubagentsDraftChange(event.target.value) }}
+                />
+              </span>
+            </div>
+            {props.subagentsError !== undefined && (
+              <p className={styles.settingsRowError} role="alert">{props.subagentsError}</p>
+            )}
+          </div>
+          <div
+            className={styles.settingsItem}
+            data-testid="memory-git-remote"
+            data-saved-git-remote={props.gitRemoteEnabled}
+          >
+            <div className={styles.settingsRow}>
+              <span className={styles.settingsCopy}>
+                <span className={styles.settingsLabel}>{t('memoryGitRemoteLabel')}</span>
+                <span className={styles.settingsHint} title={t('memoryGitRemoteHint')}>{t('memoryGitRemoteHint')}</span>
+              </span>
+              <span className={styles.settingsControl}>
+                {props.gitRemoteSaved && (
+                  <span className={styles.intervalSaved} role="status">{t('memoryGitRemoteSaved')}</span>
+                )}
+                <Switch
+                  checked={props.gitRemoteEnabled}
+                  disabled={props.gitRemoteBusy || props.settingsLoading}
+                  onChange={(next: boolean) => { props.onToggleGitRemote(next) }}
+                  label={t('memoryGitRemoteLabel')}
+                />
+              </span>
+            </div>
+            {props.gitRemoteError !== undefined && (
+              <p className={styles.settingsRowError} role="alert">{props.gitRemoteError}</p>
+            )}
+          </div>
+          {props.settingsSaveError !== undefined && (
+            <p className={styles.settingsRowError} role="alert">{props.settingsSaveError}</p>
+          )}
+        </div>
+      </Modal>
 
       <Modal
         open={props.pendingEnabled !== undefined}
@@ -999,16 +1037,15 @@ export function KnowledgeMemory(props: KnowledgeMemoryProps): ReactNode {
   const [intervalMin, setIntervalMin] = useState(15)
   const [intervalMax, setIntervalMax] = useState(1440)
   const [intervalDraft, setIntervalDraft] = useState('60')
-  const [intervalBusy, setIntervalBusy] = useState(false)
   const [intervalError, setIntervalError] = useState<string | undefined>()
-  const [intervalSaved, setIntervalSaved] = useState(false)
   const [guardianMaxSubagents, setGuardianMaxSubagents] = useState(4)
   const [subagentsMin, setSubagentsMin] = useState(1)
   const [subagentsMax, setSubagentsMax] = useState(8)
   const [subagentsDraft, setSubagentsDraft] = useState('4')
-  const [subagentsBusy, setSubagentsBusy] = useState(false)
   const [subagentsError, setSubagentsError] = useState<string | undefined>()
-  const [subagentsSaved, setSubagentsSaved] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsSaving, setSettingsSaving] = useState(false)
+  const [settingsSaveError, setSettingsSaveError] = useState<string | undefined>()
   const [gitRemoteEnabled, setGitRemoteEnabled] = useState(false)
   const [gitRemoteBusy, setGitRemoteBusy] = useState(false)
   const [gitRemoteError, setGitRemoteError] = useState<string | undefined>()
@@ -1055,7 +1092,6 @@ export function KnowledgeMemory(props: KnowledgeMemoryProps): ReactNode {
       setIntervalMax(max)
       setIntervalDraft(String(minutes))
       setIntervalError(undefined)
-      setIntervalSaved(false)
       const subagents = numberField(body.guardianMaxSubagents, 4)
       const subagentsMin = numberField(body.subagentsMin, 1)
       const subagentsMax = numberField(body.subagentsMax, 8)
@@ -1064,7 +1100,6 @@ export function KnowledgeMemory(props: KnowledgeMemoryProps): ReactNode {
       setSubagentsMax(subagentsMax)
       setSubagentsDraft(String(subagents))
       setSubagentsError(undefined)
-      setSubagentsSaved(false)
       setGitRemoteEnabled(body.gitRemoteEnabled === true)
       setGitRemoteError(undefined)
       setGitRemoteSaved(false)
@@ -1189,61 +1224,59 @@ export function KnowledgeMemory(props: KnowledgeMemoryProps): ReactNode {
     }
   }, [pendingEnabled])
 
-  const saveInterval = useCallback(async (): Promise<void> => {
-    const parsed = Number(intervalDraft)
-    if (!Number.isInteger(parsed) || parsed < intervalMin || parsed > intervalMax) {
-      setIntervalError(t('memoryIntervalInvalid'))
-      setIntervalSaved(false)
-      return
-    }
-    setIntervalBusy(true)
-    setIntervalError(undefined)
-    setIntervalSaved(false)
-    try {
-      const body = await memoryRequest('memory.save-settings', {
-        consolidationIntervalMinutes: parsed,
-      })
-      if (body.error !== undefined) throw new Error(body.error)
-      if (typeof body.enabled === 'boolean') setEnabled(body.enabled)
-      const saved = numberField(body.consolidationIntervalMinutes, parsed)
-      setConsolidationIntervalMinutes(saved)
-      setIntervalDraft(String(saved))
-      setIntervalSaved(true)
-    } catch (error: unknown) {
-      setIntervalError(failureText(error))
-    } finally {
-      setIntervalBusy(false)
-    }
-  }, [intervalDraft, intervalMin, intervalMax, t])
+  const openSettings = useCallback((): void => {
+    setSettingsSaveError(undefined)
+    setSettingsOpen(true)
+  }, [])
 
-  const saveSubagents = useCallback(async (): Promise<void> => {
-    const parsed = Number(subagentsDraft)
-    if (!Number.isInteger(parsed) || parsed < subagentsMin || parsed > subagentsMax) {
-      setSubagentsError(
-        t('memorySubagentsInvalid').replace('{min}', String(subagentsMin)).replace('{max}', String(subagentsMax)),
-      )
-      setSubagentsSaved(false)
-      return
-    }
-    setSubagentsBusy(true)
+  /** Close the dialog and drop the drafts: only the footer save writes. */
+  const closeSettings = useCallback((): void => {
+    setIntervalDraft(String(consolidationIntervalMinutes))
+    setSubagentsDraft(String(guardianMaxSubagents))
+    setIntervalError(undefined)
     setSubagentsError(undefined)
-    setSubagentsSaved(false)
+    setSettingsSaveError(undefined)
+    setSettingsOpen(false)
+  }, [consolidationIntervalMinutes, guardianMaxSubagents])
+
+  /**
+   * The footer save: validate both numeric drafts, then persist them in ONE
+   * save-settings call. A validation failure marks its own row and keeps the
+   * dialog open; a refused write is reported at dialog level because the single
+   * call owns both fields. Success closes the dialog, the skill-page semantics.
+   */
+  const saveSettings = useCallback(async (): Promise<void> => {
+    const minutes = Number(intervalDraft)
+    const subagents = Number(subagentsDraft)
+    const minutesValid = Number.isInteger(minutes) && minutes >= intervalMin && minutes <= intervalMax
+    const subagentsValid = Number.isInteger(subagents) && subagents >= subagentsMin && subagents <= subagentsMax
+    setIntervalError(minutesValid ? undefined : t('memoryIntervalInvalid'))
+    setSubagentsError(subagentsValid
+      ? undefined
+      : t('memorySubagentsInvalid').replace('{min}', String(subagentsMin)).replace('{max}', String(subagentsMax)))
+    setSettingsSaveError(undefined)
+    if (!minutesValid || !subagentsValid) return
+    setSettingsSaving(true)
     try {
       const body = await memoryRequest('memory.save-settings', {
-        guardianMaxSubagents: parsed,
+        consolidationIntervalMinutes: minutes,
+        guardianMaxSubagents: subagents,
       })
       if (body.error !== undefined) throw new Error(body.error)
       if (typeof body.enabled === 'boolean') setEnabled(body.enabled)
-      const saved = numberField(body.guardianMaxSubagents, parsed)
-      setGuardianMaxSubagents(saved)
-      setSubagentsDraft(String(saved))
-      setSubagentsSaved(true)
+      const savedMinutes = numberField(body.consolidationIntervalMinutes, minutes)
+      const savedSubagents = numberField(body.guardianMaxSubagents, subagents)
+      setConsolidationIntervalMinutes(savedMinutes)
+      setIntervalDraft(String(savedMinutes))
+      setGuardianMaxSubagents(savedSubagents)
+      setSubagentsDraft(String(savedSubagents))
+      setSettingsOpen(false)
     } catch (error: unknown) {
-      setSubagentsError(failureText(error))
+      setSettingsSaveError(failureText(error))
     } finally {
-      setSubagentsBusy(false)
+      setSettingsSaving(false)
     }
-  }, [subagentsDraft, subagentsMin, subagentsMax, t])
+  }, [intervalDraft, subagentsDraft, intervalMin, intervalMax, subagentsMin, subagentsMax, t])
 
   const saveGitRemote = useCallback(async (next: boolean): Promise<void> => {
     setGitRemoteBusy(true)
@@ -1418,28 +1451,26 @@ export function KnowledgeMemory(props: KnowledgeMemoryProps): ReactNode {
       intervalMin={intervalMin}
       intervalMax={intervalMax}
       intervalDraft={intervalDraft}
-      intervalBusy={intervalBusy}
       {...(intervalError === undefined ? {} : { intervalError })}
-      intervalSaved={intervalSaved}
       onIntervalDraftChange={(value) => {
         setIntervalDraft(value)
         setIntervalError(undefined)
-        setIntervalSaved(false)
       }}
-      onSaveInterval={() => { void saveInterval() }}
       guardianMaxSubagents={guardianMaxSubagents}
       subagentsMin={subagentsMin}
       subagentsMax={subagentsMax}
       subagentsDraft={subagentsDraft}
-      subagentsBusy={subagentsBusy}
       {...(subagentsError === undefined ? {} : { subagentsError })}
-      subagentsSaved={subagentsSaved}
       onSubagentsDraftChange={(value) => {
         setSubagentsDraft(value)
         setSubagentsError(undefined)
-        setSubagentsSaved(false)
       }}
-      onSaveSubagents={() => { void saveSubagents() }}
+      settingsOpen={settingsOpen}
+      onOpenSettings={openSettings}
+      onCloseSettings={closeSettings}
+      onSaveSettings={() => { void saveSettings() }}
+      settingsSaving={settingsSaving}
+      {...(settingsSaveError === undefined ? {} : { settingsSaveError })}
       gitRemoteEnabled={gitRemoteEnabled}
       gitRemoteBusy={gitRemoteBusy}
       {...(gitRemoteError === undefined ? {} : { gitRemoteError })}
