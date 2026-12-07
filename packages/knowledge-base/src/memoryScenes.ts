@@ -2,10 +2,13 @@
  * Scene clustering for dream internalization (derived view, no new engine).
  *
  * Storage stays per-type drawers; the graph organizes memory BY SCENE. A scene
- * approximates one task/topic: entries are clustered by `sourceSession` (one
- * session ≈ one task) plus shared `entities` / `tags`, gated by a time window so
- * a long-lived session (the guardian itself) does not bridge weeks of unrelated
- * work into one cluster. Oversized clusters are split by sub-topic, then time
+ * names one SEMANTIC topic (a project, domain or task event), never a memory-type
+ * group: type words (踩坑记录/事实记录/偏好/教训/SOP/记忆日志…) are filter facets —
+ * they neither link entries into a cluster nor name a scene. Entries are clustered
+ * by `sourceSession` (one session ≈ one task) plus shared semantic `entities` /
+ * `tags`, gated by a time window so a long-lived session (the guardian itself)
+ * does not bridge weeks of unrelated work into one cluster. Oversized clusters
+ * are split by sub-topic, then time
  * bucket, then session, then balanced chunks, bounded by {@link SCENE_MAX_MEMBERS}.
  * Entries left unassigned by the strict pass get one relaxed residual pass
  * (≥1 shared tag/entity within the window) so coherent leftovers still form
@@ -63,12 +66,45 @@ export const SCENE_MIN_MEMBERS = 2
 
 const normalizeToken = (value: string): string => value.trim().toLowerCase()
 
+/**
+ * Memory-type words are filter facets, never scene topics. Covers the five type
+ * names (zh+en, legacy pitfall), the type-drawer labels, the neutral display
+ * fallbacks (踩坑记录/事实记录/…/空闲触发) and the routine trigger kinds.
+ */
+const TYPE_FACET_TOKENS = new Set([
+  'preference', 'lesson', 'pitfall', 'episodic', 'fact', 'sop',
+  '偏好', '偏好记录', '教训', '踩坑', '踩坑记录', '情景', '情景记录', '事实', '事实记录',
+  '记忆日志', '记忆片段', '记忆整理', '方法评估', '方法晋升', '空闲触发', '压缩触发',
+  'idle', 'compaction', 'dream',
+])
+
+/** True when the token is a memory-type facet rather than a topic word. */
+export const isTypeFacetToken = (value: string): boolean => TYPE_FACET_TOKENS.has(normalizeToken(value))
+
+/** Normalized non-empty topic tokens; type facets are dropped. */
+const semanticTokensOf = (list: readonly string[] | undefined): string[] =>
+  (list ?? []).map(normalizeToken).filter(token => token !== '' && !TYPE_FACET_TOKENS.has(token))
+
+/**
+ * True when a scene title is only a memory-type label, optionally wrapped in the
+ * derived `场景：… 等 N 片段` form. Such titles are refused on create/update:
+ * a scene names one semantic topic; a type is a filter facet, not a container.
+ */
+export function isTypeOnlySceneTitle(title: string): boolean {
+  const core = title.trim()
+    .replace(/^场景[:：]\s*/u, '')
+    .replace(/\s*等\s*\d+\s*片段$/u, '')
+    .replace(/\s*[（(]\s*\d+\s*片段\s*[)）]$/u, '')
+    .trim()
+  return core === '' || TYPE_FACET_TOKENS.has(normalizeToken(core))
+}
+
 const sharedCount = (left: readonly string[] | undefined, right: readonly string[] | undefined): number => {
   if (left === undefined || right === undefined) return 0
-  const set = new Set(left.map(normalizeToken).filter(token => token !== ''))
+  const set = new Set(semanticTokensOf(left))
   let count = 0
-  for (const token of new Set(right.map(normalizeToken))) {
-    if (token !== '' && set.has(token)) count += 1
+  for (const token of new Set(semanticTokensOf(right))) {
+    if (set.has(token)) count += 1
   }
   return count
 }
@@ -82,7 +118,7 @@ const timeOf = (entry: SceneMemberInput): number | undefined => {
 }
 
 const tokensOf = (entry: SceneMemberInput): Set<string> =>
-  new Set([...(entry.tags ?? []), ...(entry.entities ?? [])].map(normalizeToken).filter(token => token !== ''))
+  new Set([...semanticTokensOf(entry.tags), ...semanticTokensOf(entry.entities)])
 
 /** Cross-session link thresholds: the strict pass needs stronger evidence than the residual pass. */
 interface LinkRule {
@@ -233,8 +269,8 @@ function clusterPass(entries: readonly SceneMemberInput[], rule: LinkRule): Scen
     for (const piece of splitOversized(group)) {
       const members = distinctDocs(piece)
       if (members.length < SCENE_MIN_MEMBERS) continue
-      const entities = [...new Set(piece.flatMap(member => member.entities ?? []).map(normalizeToken).filter(token => token !== ''))].sort()
-      const tags = [...new Set(piece.flatMap(member => member.tags ?? []).map(normalizeToken).filter(token => token !== ''))].sort()
+      const entities = [...new Set(piece.flatMap(member => semanticTokensOf(member.entities)))].sort()
+      const tags = [...new Set(piece.flatMap(member => semanticTokensOf(member.tags)))].sort()
       const sourceSessions = [...new Set(piece.map(member => member.sourceSession?.trim() ?? '').filter(value => value !== ''))].sort()
       const times = piece.map(timeOf).filter((time): time is number => time !== undefined)
       const hash = createHash('sha1').update(members.map(member => member.path).join('\u0000')).digest('hex').slice(0, 10)
@@ -284,23 +320,45 @@ export function clusterMemoryScenes(entries: readonly SceneMemberInput[]): Scene
 
 /**
  * Default scene spec from one cluster. The title/cues are a derived DRAFT: the
- * guardian refines them through `memory_scenes(update)` with bilingual alias
- * trigger words (the write template requires zh+en synonyms in cues).
+ * guardian refines them through `memory_scenes(update)` into a semantic topic
+ * title with bilingual alias trigger words (the write template requires zh+en
+ * synonyms in cues). A type label never names the draft.
  */
 export function sceneSpecFromCluster(cluster: SceneCluster): MemorySceneSpec {
-  const first = cluster.members[0]!
-  const title = `场景：${first.title} 等 ${String(cluster.members.length)} 片段`
+  const title = `场景：${sceneTopicCore(cluster)} 等 ${String(cluster.members.length)} 片段`
   const cueParts: string[] = []
   if (cluster.timeRange !== undefined) cueParts.push(`时间跨度（time span）: ${cluster.timeRange.from} ~ ${cluster.timeRange.to}`)
   if (cluster.sourceSessions.length > 0) cueParts.push(`来源会话任务（source session）: ${cluster.sourceSessions.join(', ')}`)
   if (cluster.entities.length > 0) cueParts.push(`共享实体（entities）: ${cluster.entities.join(', ')}`)
   if (cluster.tags.length > 0) cueParts.push(`共享标签（tags）: ${cluster.tags.join(', ')}`)
   cueParts.push(`成员（members）: ${cluster.members.map(member => member.title).join('；')}`)
-  cueParts.push('提示：本 cues 为派生草稿，守护须补中英别名/同义触发词（aliases/synonyms）后更新。')
+  cueParts.push('提示：本 cues 为派生草稿，守护须把标题精修为语义主题（项目/领域/任务事件，禁类型名）并补中英别名/同义触发词（aliases/synonyms）后更新。')
   return {
     id: cluster.id,
     title,
     cues: cueParts.join('\n'),
     memberPaths: cluster.members.map(member => member.path),
   }
+}
+
+/**
+ * Draft topic core, best semantic signal first: the first member title that is
+ * neither a type label nor an internal id; else the two most frequent semantic
+ * tokens; else a neutral placeholder the guardian must rename.
+ */
+function sceneTopicCore(cluster: SceneCluster): string {
+  const named = cluster.members
+    .map(member => member.title.trim())
+    .find(title => title !== '' && !isTypeOnlySceneTitle(title) && !/^(?:mem|scene)-/iu.test(title))
+  if (named !== undefined) return named
+  const frequency = new Map<string, number>()
+  for (const member of cluster.members) {
+    for (const token of new Set([...semanticTokensOf(member.entities), ...semanticTokensOf(member.tags)])) {
+      frequency.set(token, (frequency.get(token) ?? 0) + 1)
+    }
+  }
+  const ranked = [...frequency.entries()].sort((left, right) =>
+    right[1] - left[1] || (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0))
+  if (ranked.length > 0) return ranked.slice(0, 2).map(([token]) => token).join(' ')
+  return '待命名主题'
 }

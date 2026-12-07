@@ -138,12 +138,12 @@ dream 用 Git 做恢复点，没有 snapshot 工具，Git 就是恢复点，只�
 
 ## 场景图谱（dream 顺带）
 
-存储按类型分抽屉，**内化到图谱按场景组织**。scene 是派生视图，不是新权威：
+存储按类型分抽屉，**内化到图谱按场景组织**。scene 是派生视图，不是新权威。**场景=有具体语义的主题**（项目/领域/任务事件，如「DSH Plus 构建链治理」「公安月报」「盒子部署与品牌」），**不是类型分组**：禁止用类型名（踩坑记录/事实记录/偏好/教训/SOP/记忆日志/空闲触发等）作场景标题——工具会直接拒绝纯类型名标题；类型只是过滤 facet，不占场景容器。
 
-1. `memory_scenes(sync)`：按 sourceSession（≈一次任务）+ 共享 entities/tags + **7 天时间窗**（sourceTime/createdAt）聚类 active 条目，生成 scene=topic 节点（`scenes/<id>.md`，正文=cues 线索）+ has_member edges 指向成员文档（跨类型）。长命会话（守护自己）不再把跨周任务桥进一簇。**单簇上限 12 个成员文档**，超限按子主题（主导 tag/entity）→时间桶→会话递归拆分；严格聚类未归属的条目再走一轮宽松残余聚类（≥1 共享 tag/entity + 时间窗）。成员不变时 id 稳定（内容哈希）。
+1. `memory_scenes(sync)`：按 sourceSession（≈一次任务）+ 共享**语义** entities/tags + **7 天时间窗**（sourceTime/createdAt）聚类 active 条目；类型词（lesson/踩坑/事实/偏好/dream/idle 等 facet）不参与聚类、不进 cues 标签。生成 scene=topic 节点（`scenes/<id>.md`，正文=cues 线索）+ has_member edges 指向成员文档（跨类型）。长命会话（守护自己）不再把跨周任务桥进一簇。**单簇上限 12 个成员文档**，超限按子主题（主导 tag/entity）→时间桶→会话递归拆分；严格聚类未归属的条目再走一轮宽松残余聚类（≥1 共享语义 tag/entity + 时间窗）。成员不变时 id 稳定（内容哈希）。
 2. **继承与归档**：已精修/自建场景（origin=mixed）保留；成员漂移产生多数重叠（≥2 共享文档且各占双方一半以上）的后继簇时，sync 自动让精炼场景**继承后继簇**（保留 title/cues，成员跟新簇）；无后继簇的自建场景按 sourceRefs 保留成员；**0 个可解析成员的自建场景自动归档**（status=archived，召回排除），`update` 精修即复活。
-3. **主动新增**：sync 返回 `unassignedEntries`/`unassignedPaths`。**未归属 ≥5 条**时，把未归属记忆按主题分组，用 `memory_scenes(create)` 新建场景（title+cues+memberPaths，origin=mixed，re-sync 保留），不让记忆长期堆在场景层外；过宽的自建场景主动拆细（create 细场景 + update 旧场景）。
-4. **补 cues 别名**：sync 产出的 cues 是草稿；逐个 `memory_scenes(update)` 精修标题与 cues，cues 必须含中英别名/同义触发词（场景名的中英文、关键实体别名），让纯 BM25 能命中场景。
+3. **逐个精修草稿**：sync 产出的 title/cues 是草稿（标题可能只是高频标签或「待命名主题」占位）。sync 后逐个 `memory_scenes(update)`：把标题改成**语义主题**（项目名/任务名/领域词，读成员内容后归纳，不堆标签），cues 补中英别名/同义触发词（场景名的中英文、关键实体别名），让纯 BM25 能命中场景。发现纯类型名标题的存量场景，同样 update 改名为语义主题或拆并。
+4. **主动新增**：sync 返回 `unassignedEntries`/`unassignedPaths`。**未归属 ≥5 条**时，把未归属记忆按内容主题分组，用 `memory_scenes(create)` 新建场景（title+cues+memberPaths，origin=mixed，re-sync 保留），不让记忆长期堆在场景层外；过宽的场景（含成员 >12 的自建场景）主动拆细（create 细场景 + update 旧场景）。
 5. **可手改**：scene 文档可直接编辑（update 会标 origin=mixed，sync 不再覆盖）；误组的场景手动拆并。
 6. **跨场景**：用 `kg_add(kind=edge, graph=总图)` 写 cross-graph links（tunnels），召回时 1-hop 扩展；不在场景内部堆跨场景边。
 

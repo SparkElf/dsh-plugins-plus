@@ -49,7 +49,7 @@ description: 个人记忆系统的统一入口。记忆守护会话、记忆抽�
 
 - **增量搜索**：搜前先看本会话已做的 memory_search；相似关键词搜过且结果仍在上下文 → 复用，不重搜；只有当前任务需要没搜过的新关键词才新搜。
 - **两阶段**：`memory_search(query=...)` 走 FTS/BM25，第一轮只返回命中 scene 的摘要（id/title/cues/成员数，按 cue 相关性提分排序）+ 关键词命中片段的 snippet，**不自动展开 scene 成员全文**；第二轮选定 scene 后 `memory_scenes(action=get, sceneId=...)` 拉成员片段精读（或按 path/entryId 精读原文/图谱）。scene 提分不覆盖强制规则。不裁剪：结果分页（limit/offset/total/has_more），按 nextOffset 续页。
-- **场景检索**：记忆按场景组织在图谱（scene=topic 节点，正文=cues 线索，has_member edges 指向跨类型成员）。一个任务要召回多片段时，先找 scene（memory_search 的 scene 摘要 / kg_get / memory_scenes list），再 `memory_scenes(action=get)` 沿 members 精读；跨场景走总图 links。已归档场景（status=archived，空场景自动退役标记）不进召回，守护 update 精修可复活。
+- **场景检索**：记忆按场景组织在图谱（scene=topic 节点，正文=cues 线索，has_member edges 指向跨类型成员）。场景=有具体语义的主题（项目/领域/任务事件），不是类型分组；类型（踩坑/事实/偏好/教训/SOP）只是过滤 facet，不占场景容器。一个任务要召回多片段时，先找 scene（memory_search 的 scene 摘要 / kg_get / memory_scenes list），再 `memory_scenes(action=get)` 沿 members 精读；跨场景走总图 links。已归档场景（status=archived，空场景自动退役标记）不进召回，守护 update 精修可复活。
 - **FTS 别名**：scene 的 cues 与 lesson 写入必须带中英别名/同义触发词（如 踩坑/教训/lesson/pitfall），拉高纯 BM25 召回下限。
 
 ## 标准一轮（守护会话）
@@ -60,7 +60,7 @@ description: 个人记忆系统的统一入口。记忆守护会话、记忆抽�
 4. 评估并晋升 SOP：有效且可复用才沉淀为技能，技能写成功后再删除 SOP；
 5. 扫描收尾调用 `memory_rule_governance` 整批提交治理观测并应用提权/强制决策（纯计数，决策是 AGENTS.md 内化候选证据）；拿不准的归因退回 unattributed，告诉主人确认后以显式 ruleId 重提；
 6. 通用必须内化：按 [references/guardian.md](references/guardian.md)「AGENTS.md 内化」把严格通用或计数超阈+较通用的条目 curate 进 AGENTS.md 守护区（`memory_agents_md`）；
-7. 场景图谱：`memory_scenes(sync)` 聚类生成/更新场景派生视图（sourceSession+共享 entities/tags+7 天时间窗，单簇上限 12 成员超限拆分，未归属走宽松残余聚类；精炼场景自动继承后继簇，空场景自动归档）；sync 返回未归属计数，≥5 时按主题 `memory_scenes(create)` 主动新建场景，再按模板补中英别名 cues；跨场景关联用 kg_add 总图 links；
+7. 场景图谱：**场景=语义主题**（项目/领域/任务事件），禁类型名（踩坑记录/事实记录/偏好/教训/SOP/记忆日志等）作场景标题，类型只是过滤 facet。`memory_scenes(sync)` 聚类生成/更新场景派生视图（sourceSession+共享语义 entities/tags+7 天时间窗，类型词不参与聚类；单簇上限 12 成员超限拆分，未归属走宽松残余聚类；精炼场景自动继承后继簇，空场景自动归档）；sync 后逐个 `memory_scenes(update)` 把草稿标题精修为语义主题并补中英别名 cues；未归属 ≥5 时按内容主题 `memory_scenes(create)` 主动新建场景；过宽场景主动拆细（单场景 ≤12 成员）；跨场景关联用 kg_add 总图 links；
 8. 写审计（含治理决策摘要），并用个人 scope 的 Git 提交作为 dream 前后恢复点；用户开启了 Git 远程备份时，再按 [references/remote-backup.md](references/remote-backup.md) 推送到 origin（默认关闭，不自动推送）。
  
  细节（读什么、怎么合并、怎么写标题、隐私边界、Git 恢复点命令）见 [references/guardian.md](references/guardian.md)；远程备份的开关读法与推送约束见 [references/remote-backup.md](references/remote-backup.md)。

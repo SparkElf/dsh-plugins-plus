@@ -403,12 +403,15 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
     defineTool({
       name: 'memory_scenes',
       description: 'Sync or refine the derived scene layer of the personal memory graph, and read one scene\'s members. '
-        + 'action=sync (guardian only) clusters active entries by sourceSession + shared entities/tags within a 7-day time window, '
+        + 'A scene names one semantic topic (a project, domain or task event), never a memory-type group: type labels '
+        + '(踩坑记录/事实记录/偏好/教训/SOP/记忆日志…) are refused as titles and type tags do not drive clustering. '
+        + 'action=sync (guardian only) clusters active entries by sourceSession + shared semantic entities/tags within a 7-day time window, '
         + 'caps each scene at 12 member documents (oversized clusters split by sub-topic/time/session), and gives unassigned leftovers '
         + 'one relaxed residual pass; it rebuilds scene topic nodes (scenes/<id>.md, body = cues) with has_member edges. '
         + 'Hand-refined scenes survive re-sync and adopt a successor cluster on majority membership overlap; a curated scene with no '
-        + 'resolvable members is archived automatically. sync returns the unassigned entry count — when it stays >= 5, create curated '
-        + 'scenes for the leftover topics with action=create. '
+        + 'resolvable members is archived automatically. sync returns the unassigned entry count and the draft scenes — '
+        + 'rename every draft title to a semantic topic via action=update; when unassigned >= 5, create curated scenes '
+        + 'for the leftover topics with action=create. '
         + 'action=list (owner read) returns current scenes with members. action=get (owner read) returns one scene\'s '
         + 'cues plus its member entries in full — the two-stage recall round 2 after memory_search returned scene '
         + 'summaries; no guardian session required. action=create (guardian only) writes one curated scene '
@@ -419,7 +422,7 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
       parameters: {
         action: { type: 'string', description: 'sync (default) | list | get | create | update.' },
         sceneId: { type: 'string', description: 'Scene id for action=get/update; optional explicit id for action=create.' },
-        title: { type: 'string', description: 'New scene title (update).' },
+        title: { type: 'string', description: 'Scene title (create/update): one semantic topic — a project, domain or task event; pure memory-type labels are refused.' },
         cues: { type: 'string', description: 'New scene cues (update); include zh+en aliases/synonym trigger words.' },
         memberPaths: {
           type: 'array',
@@ -525,9 +528,9 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
             inherited: result.inherited,
             unassignedEntries: unassigned.length,
             unassignedPaths: [...new Set(unassigned.map(entry => entry.path))].sort().slice(0, 50),
-            note: specs.length > 0 ? 'Refine each scene cues with bilingual zh+en alias trigger words via action=update.' : undefined,
+            note: specs.length > 0 ? 'Refine each draft scene via action=update: rename the title to a semantic topic (type labels are refused) and add bilingual zh+en alias trigger words to the cues.' : undefined,
             ...(unassigned.length >= 5
-              ? { curation: 'unassigned >= 5: group the leftover paths by topic and create curated scenes via action=create (title+cues with zh+en aliases).' }
+              ? { curation: 'unassigned >= 5: group the leftover paths by content topic and create curated scenes via action=create (semantic title+cues with zh+en aliases).' }
               : {}),
           })
         } catch (error) {
