@@ -275,7 +275,7 @@ export const name = 'dsh-knowledge-base'
  * over HTTP at the ssh-manager's own route, so it is not injected here.
  * `systemPrompt` is the runtime memory instruction section's registry.
  */
-export const inject = ['credentials', 'webServer', 'tools', 'systemPrompt', 'agentLoop', 'agents', 'sessionTitle', 'agentDefaultModel']
+export const inject = ['credentials', 'webServer', 'tools', 'systemPrompt', 'agentLoop', 'agents', 'sessionTitle', 'agentDefaultModel', 'agentPresets']
 
 /** Plugin configuration. */
 export interface Config {
