@@ -14,6 +14,22 @@
  * (≥1 shared tag/entity within the window) so coherent leftovers still form
  * draft scenes instead of silently accumulating.
  *
+ * MEMBERSHIP IS CONTENT-SEMANTIC. `sourceSession` / shared tags / entities are
+ * CANDIDATE RECALL only: when both entries carry content `text`, a lexical
+ * content-similarity floor ({@link SCENE_CONTENT_LINK_MIN}) must also pass, so a
+ * shared session or generic tags never bridge unrelated topics (measured on the
+ * real library: cross-topic weak links sit at Dice 0.00–0.07, coherent topic
+ * cores at ≥ 0.08). The floor is a cheap deterministic guard, NOT the semantic
+ * authority — lexical similarity cannot separate near-topic confusions (e.g. two
+ * UI-layout entries of different projects score like same-topic pairs), and
+ * same-topic pairs below the floor are left to curation rather than bridged.
+ * The guardian LLM owns final membership:
+ * it audits every member against the scene topic and curates via
+ * `memory_scenes(update, memberPaths)` / `create`; curated membership is
+ * authoritative and `syncScenes` never overwrites it (derived clusters that
+ * overlap a curated scene are deferred to the guardian as candidates).
+ * Textless inputs keep the legacy structural rule (compat fallback).
+ *
  * Clusters are materialized as kg topic nodes (`scenes/<id>.md`, body = scene
  * cues) with `has_member` edges to the member document nodes. The clustering
  * here is a pure deterministic function; the guardian LLM refines titles/cues
@@ -36,6 +52,8 @@ export interface SceneMemberInput {
   /** Document path relative to the memory root; members dedupe by this. */
   path: string
   title: string
+  /** Content digest (title + body excerpt, clipped to {@link SCENE_CONTENT_CLIP}); the membership signal. */
+  text?: string
   sourceSession?: string
   entities?: string[]
   tags?: string[]
@@ -63,6 +81,17 @@ export const SCENE_LINK_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 export const SCENE_MAX_MEMBERS = 12
 /** A single document needs no scene view; clusters below this are dropped. */
 export const SCENE_MIN_MEMBERS = 2
+/** Content digest clip length callers feed into {@link SceneMemberInput.text}. */
+export const SCENE_CONTENT_CLIP = 1600
+/**
+ * Minimum Dice similarity of content tokens for two entries to link. Tuned on
+ * the real library: cross-topic pairs sharing a session or generic tags measure
+ * Dice 0.00–0.07 and are blocked; coherent topic cores measure ≥ 0.08 and link.
+ * Weaker same-topic pairs stay unassigned for the guardian's semantic curation
+ * instead of being bridged into a mixed draft. Near-topic confusions above the
+ * floor are the guardian LLM's semantic audit, not this gate.
+ */
+export const SCENE_CONTENT_LINK_MIN = 0.08
 
 const normalizeToken = (value: string): string => value.trim().toLowerCase()
 
@@ -109,6 +138,62 @@ const sharedCount = (left: readonly string[] | undefined, right: readonly string
   return count
 }
 
+/** Ubiquitous library vocabulary that carries no topic signal (zh bigrams + en words). */
+const CONTENT_GENERIC_TOKENS = new Set([
+  '用户', '助手', '会话', '记忆', '工具', '任务', '问题', '修复', '方案', '代码',
+  '文件', '目录', '路径', '内容', '结果', '证据', '来源', '时间', '时候', '情况',
+  '方式', '方法', '步骤', '流程', '规则', '影响', '背景', '结论', '原话', '逐字',
+  '拍板', '纠正', '审计', '守护', '子代', '代理', '主代',
+  'lead', 'agent', 'session', 'memory', 'kb', 'dsh', 'plus', 'dataops', 'wanxiang',
+])
+/** Function characters: a CJK bigram of two function characters is noise. */
+const CONTENT_STOP_CHARS = new Set('的了是在和与及或等中为以对由被把不也都就还又再很更最只才却并且而但之其此该各每某有些么什谁怎哪那这你我他她它们于到向从往给让使令要能会可将想需'.split(''))
+const CONTENT_LATIN_STOP = new Set([
+  'the', 'and', 'for', 'with', 'is', 'are', 'was', 'were', 'be', 'been', 'it', 'this', 'that',
+  'as', 'at', 'by', 'on', 'from', 'not', 'no', 'so', 'if', 'then', 'than', 'when', 'while',
+  'into', 'out', 'up', 'down', 'over', 'under', 'again', 'once', 'here', 'there', 'all', 'any',
+  'both', 'each', 'few', 'more', 'most', 'other', 'some', 'such', 'only', 'own', 'same', 'too',
+  'very', 'can', 'will', 'just', 'should', 'now', 'also', 'may', 'might', 'must', 'shall',
+  'could', 'would', 'do', 'does', 'did', 'done', 'have', 'has', 'had', 'having', 'you', 'your',
+  'we', 'our', 'they', 'their', 'he', 'she', 'his', 'her', 'its', 'me', 'my', 'mine', 'us', 'them',
+])
+
+/**
+ * Content tokens of a digest: lowercase Latin words (≥2 chars) plus CJK character
+ * bigrams (single-char runs kept), minus type facets, function noise and the
+ * ubiquitous library vocabulary. Deterministic and store-agnostic.
+ */
+export function contentTokensOf(text: string): Set<string> {
+  const lower = text.toLowerCase()
+  const tokens = new Set<string>()
+  for (const match of lower.matchAll(/[a-z][a-z0-9._-]+/gu)) {
+    const word = match[0]
+    if (word.length >= 2 && !CONTENT_LATIN_STOP.has(word) && !TYPE_FACET_TOKENS.has(word) && !CONTENT_GENERIC_TOKENS.has(word)) tokens.add(word)
+  }
+  for (const match of lower.matchAll(/[\u4e00-\u9fff]+/gu)) {
+    const run = match[0]
+    if (run.length === 1) {
+      if (!CONTENT_STOP_CHARS.has(run)) tokens.add(run)
+      continue
+    }
+    for (let i = 0; i < run.length - 1; i += 1) {
+      const bigram = run.slice(i, i + 2)
+      if (TYPE_FACET_TOKENS.has(bigram) || CONTENT_GENERIC_TOKENS.has(bigram)) continue
+      if (CONTENT_STOP_CHARS.has(bigram[0]!) && CONTENT_STOP_CHARS.has(bigram[1]!)) continue
+      tokens.add(bigram)
+    }
+  }
+  return tokens
+}
+
+/** Dice coefficient of two content token sets; 0 when either side is empty. */
+export function contentSimilarity(left: ReadonlySet<string>, right: ReadonlySet<string>): number {
+  if (left.size === 0 || right.size === 0) return 0
+  let shared = 0
+  for (const token of left) if (right.has(token)) shared += 1
+  return (2 * shared) / (left.size + right.size)
+}
+
 /** The entry's event time: sourceTime wins, createdAt is the fallback. */
 const timeOf = (entry: SceneMemberInput): number | undefined => {
   const raw = entry.sourceTime ?? entry.createdAt
@@ -136,17 +221,30 @@ const RESIDUAL_LINK: LinkRule = { minSharedEntities: 1, minSharedTags: 1 }
  * cannot be evaluated and the structural rule alone decides (legacy behavior
  * for undated inputs).
  */
-const canLink = (left: SceneMemberInput, right: SceneMemberInput, rule: LinkRule): boolean => {
+const canLink = (
+  left: SceneMemberInput,
+  right: SceneMemberInput,
+  rule: LinkRule,
+  contentTokens: ReadonlyMap<SceneMemberInput, ReadonlySet<string>>,
+): boolean => {
   const leftTime = timeOf(left)
   const rightTime = timeOf(right)
   const withinWindow = leftTime === undefined || rightTime === undefined
     || Math.abs(leftTime - rightTime) <= SCENE_LINK_WINDOW_MS
   const sameSession = left.sourceSession !== undefined && left.sourceSession.trim() !== ''
     && left.sourceSession === right.sourceSession
-  if (sameSession) return withinWindow
-  if (!withinWindow) return false
-  return sharedCount(left.entities, right.entities) >= rule.minSharedEntities
-    || sharedCount(left.tags, right.tags) >= rule.minSharedTags
+  const structural = sameSession
+    ? withinWindow
+    : withinWindow && (sharedCount(left.entities, right.entities) >= rule.minSharedEntities
+      || sharedCount(left.tags, right.tags) >= rule.minSharedTags)
+  if (!structural) return false
+  // Content floor: metadata/session only recall candidates; unrelated content never links.
+  const leftTokens = contentTokens.get(left)
+  const rightTokens = contentTokens.get(right)
+  if (leftTokens !== undefined && rightTokens !== undefined && leftTokens.size > 0 && rightTokens.size > 0) {
+    return contentSimilarity(leftTokens, rightTokens) >= SCENE_CONTENT_LINK_MIN
+  }
+  return true // textless legacy inputs keep the structural rule
 }
 
 /** Distinct documents of a group, sorted by path (first entry per path represents it). */
@@ -232,6 +330,9 @@ function clusterPass(entries: readonly SceneMemberInput[], rule: LinkRule): Scen
   const sorted = [...entries].sort((left, right) => (
     left.path < right.path ? -1 : left.path > right.path ? 1 : left.id < right.id ? -1 : left.id > right.id ? 1 : 0
   ))
+  const contentTokens = new Map<SceneMemberInput, ReadonlySet<string>>(
+    sorted.map(entry => [entry, contentTokensOf(entry.text ?? '')] as const),
+  )
   const parent = sorted.map((_entry, index) => index)
   const find = (index: number): number => {
     let root = index
@@ -254,7 +355,7 @@ function clusterPass(entries: readonly SceneMemberInput[], rule: LinkRule): Scen
   }
   for (let i = 0; i < sorted.length; i += 1) {
     for (let j = i + 1; j < sorted.length; j += 1) {
-      if (canLink(sorted[i]!, sorted[j]!, rule)) union(i, j)
+      if (canLink(sorted[i]!, sorted[j]!, rule, contentTokens)) union(i, j)
     }
   }
   const groups = new Map<number, SceneMemberInput[]>()

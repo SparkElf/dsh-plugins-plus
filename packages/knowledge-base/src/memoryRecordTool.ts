@@ -29,7 +29,7 @@ import type { AnyMemoryEntry, MemoryEntryInput, MemoryEntryStatus, MemoryOrigin,
 import { memoryEntryFallbackTitle, memoryEntryTitle, renderMemoryEntryBody } from './memoryDisplay.ts'
 import { promoteSopToSkill, deleteSopAfterPromotion } from './memorySkillPromotion.ts'
 import { migrateGovernanceToSqlite } from './ruleGovernance.ts'
-import { clusterMemoryScenes, sceneSpecFromCluster } from './memoryScenes.ts'
+import { SCENE_CONTENT_CLIP, clusterMemoryScenes, sceneSpecFromCluster } from './memoryScenes.ts'
 import { curateAgentsMdFile, readAgentsMdAutoSection, AgentsMdError } from './memoryAgentsMd.ts'
 import { join } from 'node:path'
 
@@ -409,18 +409,23 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
       description: 'Sync or refine the derived scene layer of the personal memory graph, and read one scene\'s members. '
         + 'A scene names one semantic topic (a project, domain or task event), never a memory-type group: type labels '
         + '(踩坑记录/事实记录/偏好/教训/SOP/记忆日志…) are refused as titles and type tags do not drive clustering. '
-        + 'action=sync (guardian only) clusters active entries by sourceSession + shared semantic entities/tags within a 7-day time window, '
-        + 'caps each scene at 12 member documents (oversized clusters split by sub-topic/time/session), and gives unassigned leftovers '
-        + 'one relaxed residual pass; it rebuilds scene topic nodes (scenes/<id>.md, body = cues) with has_member edges. '
-        + 'Hand-refined scenes survive re-sync and adopt a successor cluster on majority membership overlap; a curated scene with no '
-        + 'resolvable members is archived automatically. sync returns the unassigned entry count and the draft scenes — '
-        + 'rename every draft title to a semantic topic via action=update; when unassigned >= 5, create curated scenes '
-        + 'for the leftover topics with action=create. '
+        + 'MEMBERSHIP IS CONTENT-SEMANTIC: sourceSession/shared tags/entities are candidate recall only; a content-similarity floor '
+        + 'blocks unrelated content from linking, and the guardian LLM owns final membership. '
+        + 'action=sync (guardian only) clusters active entries by sourceSession + shared semantic entities/tags within a 7-day time window '
+        + 'PLUS the content floor, caps each scene at 12 member documents (oversized clusters split by sub-topic/time/session), and gives '
+        + 'unassigned leftovers one relaxed residual pass; it rebuilds scene topic nodes (scenes/<id>.md, body = cues) with has_member edges. '
+        + 'CURATED MEMBERSHIP IS AUTHORITATIVE: a curated (origin=mixed) scene keeps its recorded members across sync; a derived cluster '
+        + 'that claims or majority-overlaps it is deferred (reported in deferred/unassigned) for the guardian to audit and merge semantically '
+        + 'via action=update memberPaths. A curated scene with no resolvable members is archived automatically. '
+        + 'After sync, audit EVERY scene member against the topic (action=get returns full member bodies): move mismatched members to the '
+        + 'right topic or a new one via action=update memberPaths / action=create; rename every draft title to a semantic topic via action=update; '
+        + 'when unassigned >= 5, create curated scenes for the leftover topics with action=create. '
         + 'action=list (owner read) returns current scenes with members. action=get (owner read) returns one scene\'s '
         + 'cues plus its member entries in full — the two-stage recall round 2 after memory_search returned scene '
         + 'summaries; no guardian session required. action=create (guardian only) writes one curated scene '
         + '(title + cues + memberPaths of existing memory documents; origin=mixed, survives re-sync). '
-        + 'action=update (guardian only) refines one scene title/cues and revives an archived scene — cues MUST '
+        + 'action=update (guardian only) refines one scene title/cues AND/OR sets its semantic membership (memberPaths, validated existing '
+        + 'memory documents; empty array clears membership) and revives an archived scene — cues MUST '
         + 'carry bilingual zh+en alias/synonym trigger words so pure BM25 recall can hit the scene. '
         + 'Scenes are a derived view, not a second authority; cross-scene relations use the overview graph links (kg_add graph=总图).',
       parameters: {
@@ -430,7 +435,7 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
         cues: { type: 'string', description: 'New scene cues (update); include zh+en aliases/synonym trigger words.' },
         memberPaths: {
           type: 'array',
-          description: 'Member document paths relative to the memory root (create), e.g. ["lesson/mem-….md", "记忆日志/2026-12-01.md"].',
+          description: 'Member document paths relative to the memory root (create; update=semantic membership rewrite), e.g. ["lesson/mem-….md", "记忆日志/2026-12-01.md"].',
           items: { type: 'string' },
         },
       },
@@ -501,17 +506,28 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
             if (sceneId === '') throw new KnowledgeToolError('invalid', 'action=update requires sceneId')
             const title = typeof args.title === 'string' ? args.title : undefined
             const cues = typeof args.cues === 'string' ? args.cues : undefined
-            if (title === undefined && cues === undefined) throw new KnowledgeToolError('invalid', 'action=update requires title or cues')
-            const result = await writer.updateScene(sceneId, { ...(title === undefined ? {} : { title }), ...(cues === undefined ? {} : { cues }) })
+            const memberPaths = Array.isArray(args.memberPaths) ? args.memberPaths.map(value => String(value)) : undefined
+            if (title === undefined && cues === undefined && memberPaths === undefined) {
+              throw new KnowledgeToolError('invalid', 'action=update requires title, cues or memberPaths')
+            }
+            const result = await writer.updateScene(sceneId, {
+              ...(title === undefined ? {} : { title }),
+              ...(cues === undefined ? {} : { cues }),
+              ...(memberPaths === undefined ? {} : { memberPaths }),
+            })
             return asJson({ ok: true, action, sceneId, ...result })
           }
           if (action !== 'sync') throw new KnowledgeToolError('invalid', 'action must be sync, list, get, create or update')
           const listed = await store.listEntries()
-          const clusters = clusterMemoryScenes(listed.map(entry => ({
+          // Curated members already have a semantic home: derived drafts cluster
+          // only the uncurated remainder, never re-list curated documents.
+          const curated = await writer.curatedMemberPaths()
+          const clusters = clusterMemoryScenes(listed.filter(entry => !curated.has(entry.path)).map(entry => ({
             id: entry.id,
             type: entry.type,
             path: entry.path,
             title: memoryEntryTitle(entry),
+            text: `${memoryEntryTitle(entry)}\n${renderMemoryEntryBody(entry)}`.slice(0, SCENE_CONTENT_CLIP),
             createdAt: entry.createdAt,
             ...(entry.sourceTime === undefined ? {} : { sourceTime: entry.sourceTime }),
             ...(entry.sourceSession === undefined ? {} : { sourceSession: entry.sourceSession }),
@@ -520,7 +536,11 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
           })))
           const specs = clusters.map(sceneSpecFromCluster)
           const result = await writer.syncScenes(specs)
-          const assigned = new Set(specs.flatMap(spec => spec.memberPaths))
+          // Assigned = the post-sync scene layer (curated membership kept, deferred
+          // candidates excluded), so novel members of deferred clusters surface as
+          // unassigned for the guardian's semantic merge.
+          const scenesAfter = await writer.listScenes()
+          const assigned = new Set(scenesAfter.flatMap(scene => scene.members))
           const unassigned = listed.filter(entry => !assigned.has(entry.path))
           return asJson({
             ok: true,
@@ -530,9 +550,10 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
             graphChanged: result.changed,
             archived: result.archived,
             inherited: result.inherited,
+            deferred: result.deferred,
             unassignedEntries: unassigned.length,
             unassignedPaths: [...new Set(unassigned.map(entry => entry.path))].sort().slice(0, 50),
-            note: specs.length > 0 ? 'Refine each draft scene via action=update: rename the title to a semantic topic (type labels are refused) and add bilingual zh+en alias trigger words to the cues.' : undefined,
+            note: specs.length > 0 ? 'Audit every scene member against its topic (action=get reads full bodies): membership is content-semantic, tags/sourceSession are recall only. Move mismatched members via action=update memberPaths or action=create; rename draft titles to semantic topics with bilingual zh+en alias cues. Curated membership is authoritative — sync never overwrites it; deferred/unassigned novel members need your semantic merge.' : undefined,
             ...(unassigned.length >= 5
               ? { curation: 'unassigned >= 5: group the leftover paths by content topic and create curated scenes via action=create (semantic title+cues with zh+en aliases).' }
               : {}),
