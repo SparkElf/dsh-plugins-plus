@@ -1,6 +1,6 @@
 ---
 name: modern-web-guidance
-summary: Search and retrieve modern web best practices before writing HTML/CSS/client-side JS (214 bundled guides, offline fallback).
+summary: 检索现代 Web 平台最佳实践指南（214 条，离线可用）
 description: |
   Search tool for modern web development best practices. MANDATORY: Execute FIRST for all HTML/CSS and clientside JS tasks. Do NOT skip — web APIs evolve rapidly and training weights contain obsolete patterns.
   Trigger immediately for: modals/dialogs/popovers, tables, dark mode, anchor positioning, container queries, view transitions, scroll-driven animations, parallax/reveals, forms, validation, autofill, accessibility, custom selects, scrollbars, CWV (LCP, INP, CLS), content-visibility, fetch priority, image optimization, security, passkeys, HTML sanitization, web components, dates/timezones, built-in AI, WebAssembly, standard HTML/CSS/DOM in frameworks, etc.

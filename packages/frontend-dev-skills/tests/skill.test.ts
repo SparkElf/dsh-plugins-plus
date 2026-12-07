@@ -95,6 +95,25 @@ describe('frontend-dev skill registration', () => {
     }
   })
 
+  it('serves the concise Chinese card summary the skill center renders', async () => {
+    // The card's second line reads the catalog summary (single source: the frontmatter),
+    // never the i18n record; a Chinese introduction must therefore live in the summary itself.
+    const expected: Record<string, string> = {
+      'modern-web-guidance': '检索现代 Web 平台最佳实践指南（214 条，离线可用）',
+      'extract-design-md': '从前端源码或线上页面提取设计系统生成 DESIGN.md',
+      'design-md-spec': '编写/校验/对比/导出设计系统规范文档（视觉 identity 与 design tokens）',
+    }
+    const { context, registered } = catalogContext()
+    apply(context as never)
+    for (const [index, name] of SKILL_NAMES.entries()) {
+      const [candidate] = await registered[index]!.list()
+      expect(candidate!.summary).toBe(expected[name])
+      expect(/[\u4e00-\u9fff]/u.test(String(candidate!.summary))).toBe(true)
+      const zh = JSON.parse(await readFile(join(SKILLS_ROOT, name, 'i18n', 'zh.json'), 'utf8')) as { summary?: unknown }
+      expect(zh.summary).toBe(expected[name])
+    }
+  })
+
   it('keeps the catalog trigger phrases in the frontmatter descriptions', async () => {
     const { context, registered } = catalogContext()
     apply(context as never)

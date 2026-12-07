@@ -1,6 +1,6 @@
 ---
 name: extract-design-md
-summary: Extract a DESIGN.md design system from frontend source code or a live URL (local headless Chrome; puppeteer needed for URL mode only).
+summary: 从前端源码或线上页面提取设计系统生成 DESIGN.md
 description: >-
   Extract a comprehensive design system (DESIGN.md) directly from frontend source
   code — React, Vue, Svelte, Angular, plain HTML/CSS, or any web framework. Analyzes

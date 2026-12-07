@@ -1,6 +1,6 @@
 ---
 name: design-md-spec
-summary: Write and validate DESIGN.md design-system documents against the upstream format spec, with token schema, section order, and the @google/design.md CLI.
+summary: 编写/校验/对比/导出设计系统规范文档（视觉 identity 与 design tokens）
 description: |
   DESIGN.md 格式规范技能：编写、校验、对比与导出设计系统文档（视觉 identity / design tokens）。
   触发：用户要写或改 DESIGN.md、定义设计系统规范/设计 token（colors/typography/spacing/rounded/motion/components）、
