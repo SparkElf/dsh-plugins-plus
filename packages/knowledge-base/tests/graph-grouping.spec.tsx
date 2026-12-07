@@ -12,7 +12,13 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { KnowledgeGraphLink, KnowledgeGraphNode, KnowledgeGraphTopic } from '../src/graphTypes.ts'
-import { groupGraphTopics, hasSceneStructure, isSceneTopic } from '../src/client/graph/graphGrouping.ts'
+import {
+  groupGraphTopics,
+  hasSceneStructure,
+  isArchivedScene,
+  isSceneTopic,
+  withoutArchivedScenes,
+} from '../src/client/graph/graphGrouping.ts'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => {
   const passthrough = (name: string) => {
@@ -95,6 +101,21 @@ function memoryGraph(): KnowledgeGraphNode {
   }
 }
 
+/** A memory graph whose umbrella scene was archived while a theme scene lives. */
+function archivedSceneGraph(): KnowledgeGraphNode {
+  const graph = memoryGraph()
+  const archived = scene('scene-dead', '场景：过宽伞场景')
+  archived.status = 'archived'
+  const topics = [...graph.topics, archived]
+  const links = [...graph.links, ...memberLinks('scene-dead', ['mem-4'])]
+  return {
+    ...graph,
+    topics,
+    links,
+    counts: { topics: topics.length, links: links.length, documents: 0 },
+  }
+}
+
 function stateOf(graph: KnowledgeGraphNode) {
   return {
     kind: 'ready' as const,
@@ -153,6 +174,38 @@ describe('groupGraphTopics', () => {
     expect(groups).toHaveLength(1)
     expect(groups[0]?.label).toBe('教训')
     expect(groups[0]?.members.map(member => member.id)).toEqual(['a', 'b'])
+  })
+})
+
+describe('withoutArchivedScenes', () => {
+  it('drops the archived scene and its links, keeps live scenes and adjusts counts', () => {
+    const graph = archivedSceneGraph()
+    const filtered = withoutArchivedScenes(graph)
+    expect(filtered.topics.map(t => t.id)).not.toContain('scene-dead')
+    expect(filtered.topics.map(t => t.id)).toContain('scene-a')
+    expect(filtered.links.some(link => link.a === 'scene-dead' || link.b === 'scene-dead')).toBe(false)
+    expect(filtered.counts.topics).toBe(graph.counts.topics - 1)
+    expect(filtered.counts.links).toBe(graph.counts.links - 1)
+    // The retired scene's member is a live fragment: it falls back to its type group.
+    const groups = groupGraphTopics(filtered.topics, filtered.links)
+    expect(groups.map(group => group.key)).not.toContain('scene:scene-dead')
+    const lesson = groups.find(group => group.key === 'type:lesson')
+    expect(lesson?.members.map(member => member.id)).toContain('mem-4')
+  })
+
+  it('returns the same graph when no scene is archived', () => {
+    const graph = memoryGraph()
+    expect(withoutArchivedScenes(graph)).toBe(graph)
+  })
+
+  it('recognizes an archived scene by lifecycle status, not by tag alone', () => {
+    const dead = scene('scene-dead', '归档伞场景')
+    dead.status = 'archived'
+    expect(isArchivedScene(dead)).toBe(true)
+    expect(isArchivedScene(scene('scene-live', '主题场景'))).toBe(false)
+    const archivedFragment = topic('mem-x', 'fact', '归档片段')
+    archivedFragment.status = 'archived'
+    expect(isArchivedScene(archivedFragment)).toBe(false)
   })
 })
 
@@ -239,5 +292,26 @@ describe('KnowledgeGraphTree scene nesting', () => {
     expect(container.querySelector('[data-testid="kg-scene"]')).toBeNull()
     expect(container.querySelector('[data-testid="kg-type-group"]')).toBeNull()
     expect(container.querySelectorAll('[data-testid="kg-topic"]').length).toBe(graph.topics.length)
+  })
+
+  it('does not render an archived scene row; its members stay in a type group', async () => {
+    const { container } = await mountTree(archivedSceneGraph())
+    const scenes = [...container.querySelectorAll('[data-testid="kg-scene"]')]
+    expect(scenes.map(row => row.getAttribute('data-scene-id'))).toEqual(['scene-a', 'scene-b'])
+    expect(container.querySelector('[data-scene-id="scene-dead"]')).toBeNull()
+    expect(container.querySelector('[data-topic-id="scene-dead"]')).toBeNull()
+    expect(container.textContent).not.toContain('过宽伞场景')
+    // The archived scene's claimed member survives under its type directory.
+    expect(container.querySelector('[data-topic-id="mem-4"]')).not.toBeNull()
+  })
+
+  it('does not render an archived scene in the flat list of a link-less graph', async () => {
+    const graph = archivedSceneGraph()
+    const flat: KnowledgeGraphNode = { ...graph, links: [] }
+    const { container } = await mountTree(flat)
+    expect(container.querySelector('[data-topic-id="scene-dead"]')).toBeNull()
+    expect(container.textContent).not.toContain('过宽伞场景')
+    // Every other topic still renders exactly once.
+    expect(container.querySelectorAll('[data-testid="kg-topic"]').length).toBe(flat.topics.length - 1)
   })
 })

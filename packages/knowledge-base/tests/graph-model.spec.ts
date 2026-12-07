@@ -115,6 +115,15 @@ describe('parseNodeFrontMatter', () => {
     })
   })
 
+  it('carries a declared lifecycle status and omits it when absent', () => {
+    const archived = parseNodeFrontMatter(nodeDocument({ id: 'scene-1', title: '归档场景', status: 'archived' }))
+    expect(archived.issues).toEqual([])
+    expect(archived.attributes?.status).toBe('archived')
+
+    const plain = parseNodeFrontMatter(nodeDocument({ id: 'n1', title: '标题' }))
+    expect(plain.attributes).not.toHaveProperty('status')
+  })
+
   it('handles quoted strings, inline comments and quoted array items', () => {
     const source = [
       '---',

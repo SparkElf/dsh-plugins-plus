@@ -85,8 +85,10 @@ function nodeAsTopic(node: LoadedGraphNode, viewBase: string): KnowledgeGraphTop
   return {
     id: node.id,
     title,
-    // The card's lifecycle colour: review status is the closest honest signal.
-    status: node.reviewStatus,
+    // The card's lifecycle colour: review status is the closest honest signal,
+    // except an archived node keeps its own lifecycle so the tree and canvas
+    // can hide it (an archived scene is not a live container).
+    status: node.status === 'archived' ? 'archived' : node.reviewStatus,
     depth: 1,
     domain: node.type,
     tags: [...node.tags],

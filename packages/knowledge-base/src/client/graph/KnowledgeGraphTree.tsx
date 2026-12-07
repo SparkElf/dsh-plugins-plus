@@ -28,7 +28,7 @@ import {
 import { OriginBadges } from './OriginBadges.tsx'
 import type { KnowledgeGraphLoadState } from './useKnowledgeGraph.ts'
 import { builtinFileIcon, builtinFolderIcon } from 'dsh-better-sidebar/src/client/file-icons.tsx'
-import { groupGraphTopics, hasSceneStructure } from './graphGrouping.ts'
+import { groupGraphTopics, hasSceneStructure, withoutArchivedScenes } from './graphGrouping.ts'
 import styles from './KnowledgeGraphTree.module.css'
 
 /** Props for the rail tree. */
@@ -200,7 +200,9 @@ export function KnowledgeGraphTree(props: KnowledgeGraphTreeProps) {
     groups: scope.groups
       .map(group => ({
         ...group,
-        graphs: group.graphs.filter(graph => knowledgeGraphMatches(graph, needle)),
+        // Archived scenes are retired containers: hide them before grouping so
+        // neither a kg-scene row nor a flat topic row renders them.
+        graphs: group.graphs.map(withoutArchivedScenes).filter(graph => knowledgeGraphMatches(graph, needle)),
       }))
       .filter(group => group.graphs.length > 0),
   })), [props.state.tree, needle])
