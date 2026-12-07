@@ -549,7 +549,10 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
             deferred: result.deferred,
             unassignedEntries: unassigned.length,
             unassignedPaths: [...new Set(unassigned.map(entry => entry.path))].sort().slice(0, 50),
-            note: specs.length > 0 ? 'Audit every scene member against its topic (action=get reads full bodies): membership is content-semantic, tags/sourceSession are recall only. Move mismatched members via action=update memberPaths or action=create; rename draft titles to semantic topics with bilingual zh+en alias cues. Curated membership is authoritative — sync never overwrites it; deferred/unassigned novel members need your semantic merge.' : undefined,
+            // Omit (never undefined): the Host's lossless-JSON output check rejects
+            // explicit undefined values, and zero drafts is the steady state once
+            // every scene is curated.
+            ...(specs.length > 0 ? { note: 'Audit every scene member against its topic (action=get reads full bodies): membership is content-semantic, tags/sourceSession are recall only. Move mismatched members via action=update memberPaths or action=create; rename draft titles to semantic topics with bilingual zh+en alias cues. Curated membership is authoritative — sync never overwrites it; deferred/unassigned novel members need your semantic merge.' } : {}),
             ...(unassigned.length >= 5
               ? { curation: 'unassigned >= 5: group the leftover paths by content topic and create curated scenes via action=create (semantic title+cues with zh+en aliases).' }
               : {}),
