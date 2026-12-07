@@ -27,6 +27,12 @@ export interface Config {
   workspaceRoot: string
   /** Upstream timeout for one DataOps call. */
   requestTimeoutMs: number
+  /** Signed-in ask requests allowed per caller IP per minute. */
+  askRatePerMinute: number
+  /** Share-token ask requests allowed per token per minute. */
+  askShareRatePerMinute: number
+  /** Expose the copilot ask tool through WebMCP registerTool; default off. */
+  webMcpEnabled: boolean
 }
 
 /** Schemastery parser for the artifact-app config. */
@@ -38,4 +44,7 @@ export const Config: z<Config> = z.object({
   injectRuntime: z.boolean().default(true),
   workspaceRoot: z.string().default('/workspace'),
   requestTimeoutMs: z.number().default(30_000),
+  askRatePerMinute: z.number().default(12),
+  askShareRatePerMinute: z.number().default(6),
+  webMcpEnabled: z.boolean().default(false),
 })

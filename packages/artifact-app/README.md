@@ -17,6 +17,9 @@ DataOps 驾驶舱（Artifact App）在 DSH 右侧栏的入口：驾驶舱列表�
 | `GET /dsh-artifact-app/share/:token` | 外链入口：万相登录校验 + READ/临时READ 校验，返回只读 viewer 壳页 |
 | `GET /dsh-artifact-app/share/:token/render` | 外链沙箱文档：固定读已发布版本，注入 runtime + CSP |
 | `POST /dsh-artifact-app/share/:token/gateway/api/artifact-apps/:id/{query,call-api}` | 外链只读取数出口；禁 export/html/grants，绑定分享对应的驾驶舱 |
+| `POST /dsh-artifact-app/ask` | 问一问：血缘 scoped 续问，AG-UI 子集 SSE 流式回答（登录态） |
+| `POST /dsh-artifact-app/share/:token/ask` | 外链问一问：token 绑定 + 速率限制，只读续问 |
+| `GET /dsh-artifact-app/copilot.js` | share 壳页加载的 standalone copilot 脚本（与 React client 同一 core） |
 
 ## 工具
 
@@ -30,6 +33,18 @@ DataOps 驾驶舱（Artifact App）在 DSH 右侧栏的入口：驾驶舱列表�
 - 应用卡「分享」按钮（仅 `canManage` 时显示）打开分享对话框：生成外链（有效期 / 次数 / 备注）、复制链接、改期/次数、吊销、审计列表。
 - HTML 文件查看器：只匹配 `/artifact-apps/**/*.html` 且文件头含 `<meta name="artifact-app" content="cockpit">`；打开即建/复用预览草稿并渲染。
 - `OpenCockpitBridge`：SSE → `betterSidebar.openTab` / `updateTab`。
+
+## 问一问（Cockpit Copilot）
+
+血缘感知的块级续问，设计定案见 `docs/design/cockpit-copilot.md`（仓库根 docs）。
+
+- **开关**：artifact HTML head 的 `<meta name="artifact-app-ai-copilot" content="true">` 是唯一开关，默认关。生成期由 `artifact-app-authoring` 技能按用户意愿写入；client 组件与 `/ask` 都只在开启时挂载/放行。
+- **埋点**：每个语义块挂 `data-provenance={resourceRef,sql,aggKey,asOf}`（baked 块回填当次 execute_sql；query 块同写并给 `artifactApp.query` 传 `key`，运行时记 `window.__provenance[key]` 兜底）。托管 Wyn 块的 pivot 坐标变体共用同一 context schema，执行通道待 bi-proxy bridge 落地（当前显式 501）。
+- **交互**：hover 语义块 → 块旁浮现 bot 头像 +「问一问」指示按钮；点击 → 锚定块边的 popover：口径/环比/下钻 top3 预设 chips + /ask 首帧 AI 推荐 2-3 条；回车或点 chip → 改参 SQL（可展开）→ execute_sql 真值表 → 流式解释 → 追问 chips。Esc/外点关闭，移动端长按触发。
+- **scoped**：执行 sources 一律服务端从 artifact HTML 声明重建；resourceRef 越源 403、种子 SQL 不命中声明口径 403；SQL 守卫单句 SELECT/WITH、禁写禁 DDL、alias ⊆ 声明、LIMIT≤200。DataOps 仍是资源权限唯一权威。
+- **ephemeral**：续问会话是插件实例内存（TTL 30min、≤8 轮、≤100 条 FIFO），不落 DSH 主会话、不落盘；浮窗关闭即弃。
+- **模型**：走现成 `ctx.get('llm')` + `agentDefaultModel.currentSelection()`，零新增 MCP/DSH 工具；llm 不可用返回 503。
+- **WebMCP**：`navigator.modelContext.registerTool('ask-metric')` 可选标准轨，Config `webMcpEnabled` 默认 false。
 
 ## 外链分享
 
@@ -58,7 +73,7 @@ DataOps 驾驶舱（Artifact App）在 DSH 右侧栏的入口：驾驶舱列表�
 
 `s1.<base64url(payload)>.<base64url(HMAC-SHA256)>`，payload = `{ v, sid(分享id), cid(驾驶舱id), exp, max }`。
 签名密钥为工作区本地随机 32 字节（`share-secret`，0600）。记录（吊销状态、已用次数、备注、创建人）存
-`shares.json`（原子写），审计追加 `shares-audit.jsonl`（create/update/revoke/open/deny）。目录约定与
+`shares.json`（原子写），审计追加 `shares-audit.jsonl`（create/update/revoke/open/deny/ask）。目录约定与
 dataops-managed 相同：`$DSH_HOME/artifact-app/`（缺省 `/workspace/.dataops/dsh/artifact-app/`）。
 有效期/次数以**记录为准**（改期后旧 token 的自包含 claim 失效即拒），吊销立即生效。
 次数按「打开外链」计数；render/gateway 子资源不计数，但仍受签名/有效期/吊销约束。
@@ -90,6 +105,9 @@ dataops-managed 相同：`$DSH_HOME/artifact-app/`（缺省 `/workspace/.dataops
         injectRuntime: true
         workspaceRoot: /workspace                   # html_path 的相对根
         requestTimeoutMs: 30000
+        askRatePerMinute: 12          # 登录态 /ask 每调用方 IP 每分钟上限
+        askShareRatePerMinute: 6      # 外链 /ask 每 token 每分钟上限
+        webMcpEnabled: false          # WebMCP registerTool 标准轨，默认关
 ```
 
 ## 安全
@@ -99,10 +117,11 @@ dataops-managed 相同：`$DSH_HOME/artifact-app/`（缺省 `/workspace/.dataops
 - 分享 token 进 URL（外链的本质）：签名防篡改、限时限次、可吊销；审计记录打开/拒绝。临时查看者的页面永远拿不到签发者 JWT。
 - 发布前校验 `window.artifactApp`、`artifactApp.ready()`、`data-slot="charts"`、无外链资源、≤ `htmlMaxBytes`；缺项返回 `TEMPLATE_CONTRACT_MISSING`。
 - 授权始终在 DataOps API：插件不复刻权限规则；技能按 `artifact-app:create` 披露。
+- 问一问 scoped：sources 服务端重建、种子 SQL 必须命中声明口径、跨源 403；share 态 token 绑定 + 速率限制；凭据不进日志/审计/SSE/错误文案。
 
 ## 开发
 
 ```bash
-npm run build      # tsdown：lib/index.js + lib/client.js
+npm run build      # tsdown：lib/index.js + lib/client.js + lib/copilot.js
 npm run typecheck
 ```

@@ -1,7 +1,7 @@
 ---
 name: artifact-app-authoring
 summary: 制作数据驾驶舱/大屏看板并发布
-description: 根据数据资源制作驾驶舱 / 大屏 / 看板，或修改已有驾驶舱时使用。包含模板选择、data-slot 填写、artifactApp 运行时约束、HTML 文件预览和发布前用户确认；没有用户明确同意不得发布。
+description: 根据数据资源制作驾驶舱 / 大屏 / 看板，或修改已有驾驶舱时使用。包含模板选择、data-slot 填写、块血缘 data-provenance、问一问开关、artifactApp 运行时约束、HTML 文件预览和发布前用户确认；没有用户明确同意不得发布。
 metadata:
   permissions:
     - artifact-app:create
@@ -37,6 +37,8 @@ metadata:
 7. **状态用 `artifactApp.ui.loading/empty/error/noPermission`**；403 用 `artifactApp.requestAccess(resourceRef)`。
 8. **格式化用 `artifactApp.format.number/percent/currency/date`**；配置从 `artifactApp.config` 读；启动时调 `artifactApp.ready()`。
 9. **发布必须用户明确确认。** 先让用户看到预览，问「确认发布吗？」；只有用户明确说「发布 / 确认」后才调用 `cockpit_publish`。
+10. **指标块必须附血缘（硬要求）。** 每个语义块（KPI、图表容器、表格、榜单）挂 `data-provenance='{"resourceRef":"…","sql":"…","aggKey":"…","asOf":"…"}'`：baked 静态块回填当次 `execute_sql` 的 {resourceRef, sql, 聚合口径 aggKey, asOf}；query 块同写，并给 `artifactApp.query` 传 `key`（运行时把真实 sources/sql/asOf 记入 `window.__provenance[key]` 兜底，块上可加 `data-query-key` 指向它）。多源块在 data-provenance 里写全 `sources:[{resourceRef,alias}]`；可选 `label`（块显示名，浮窗 chips 文案用）。sql 必须与实际取数 SQL 逐字一致（空白可差）。
+11. **「问一问」开关。** 只有用户明确要驾驶舱「能问 / 能追问」时，才在 HTML head 写 `<meta name="artifact-app-ai-copilot" content="true">`；默认不写。开启后 hover 语义块浮现「问一问」浮窗，追问以块声明的 SQL 为种子改参重跑；缺 data-provenance 的块不可问。
 
 ## 二·补、组件参考库（component_search / component_read）
 
@@ -80,6 +82,7 @@ metadata:
 - 适配窄栏：`width:100%`、`height:100%`、CSS Grid、`clamp()` 字号。
 - 中文标签；金额/百分比带单位和千分位。
 - 不在 HTML 源码里出现 token、内网 IP、数据库名。
+- 每个语义块带 data-provenance（见硬规则 10）；「问一问」开启时 head 带 aiCopilot meta（见硬规则 11）。
 
 ## 六、取数示例
 
@@ -92,7 +95,8 @@ artifactApp.every(artifactApp.config.refreshIntervalSeconds * 1000, async () => 
     const payload = await artifactApp.query({
       sources: [{ resourceRef: 'urn:dataops:resource:123', alias: 'sales' }],
       sql: 'SELECT month, SUM(amount) AS amount FROM sales GROUP BY month ORDER BY month',
-      maxRows: 500
+      maxRows: 500,
+      key: 'trend'
     });
     artifactApp.chart(document.getElementById('trend'), {
       xAxis: { type: 'category', data: payload.rows.map(row => row[0]) },
@@ -103,6 +107,13 @@ artifactApp.every(artifactApp.config.refreshIntervalSeconds * 1000, async () => 
     artifactApp.ui.error(document.getElementById('trend'), '取数失败：' + error.message);
   }
 });
+```
+
+对应的图表容器块挂血缘（sql 与上面逐字一致）：
+
+```html
+<div id="trend" data-slot="charts" data-query-key="trend"
+     data-provenance='{"resourceRef":"urn:dataops:resource:123","sql":"SELECT month, SUM(amount) AS amount FROM sales GROUP BY month ORDER BY month","aggKey":"amount","asOf":"2026-12-08T05:00:00Z","label":"月度销售额"}'></div>
 ```
 
 ## 七、模板清单怎么选

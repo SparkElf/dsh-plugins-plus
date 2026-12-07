@@ -1,6 +1,6 @@
 {
   "name": "@sparkelf/dsh-artifact-app",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "DataOps cockpit artifacts in the DSH right sidebar: templates, render host, SSE open bridge and model tools.",
   "type": "module",
   "main": "./lib/index.js",
@@ -33,6 +33,7 @@
     "lib/index.d.ts",
     "lib/client.js",
     "lib/client.js.map",
+    "lib/copilot.js",
     "cordis.patch.yml",
     "skills/artifact-app-authoring/SKILL.md",
     "README.md"
@@ -78,6 +79,7 @@
     "@types/node": "^22.0.0",
     "@types/react": "~18.3.1",
     "@types/react-dom": "^18.3.0",
+    "jsdom": "^26.1.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "tsdown": "^0.22.2"
