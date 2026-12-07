@@ -123,17 +123,26 @@ export function apply(ctx: Context): void {
   ctx.inject(['systemPrompt'], (scoped: FormScopedContext) => {
     const registry = scoped.systemPrompt
     if (registry === undefined) return
+    // The inject fiber can deactivate while a catalog read is in flight: a boot
+    // reload (for example a market hot-mount) tears it down before the async
+    // continuation resumes. Registering a section on the dead fiber throws
+    // INACTIVE_EFFECT, which escapes `void sync()` as a fatal unhandled rejection.
+    // The lifetime signal lets every continuation detect teardown and abandon
+    // silently; a remounted fiber runs its own sync with fresh state.
+    const lifetime = new AbortController()
     let disposeSection: (() => void) | undefined
     let currentForm: boolean | undefined
     let reading = false
     let pending = false
     const sync = async (): Promise<void> => {
+      if (lifetime.signal.aborted) return
       if (reading) { pending = true; return }
       reading = true
       try {
         do {
           pending = false
           const present = await queryPresent(ctx)
+          if (lifetime.signal.aborted) return
           if (present !== currentForm) {
             currentForm = present
             disposeSection?.()
@@ -151,6 +160,7 @@ export function apply(ctx: Context): void {
     void sync()
     const offChange = ctx.on('skills/change', () => { void sync() })
     scoped.effect(() => () => {
+      lifetime.abort()
       offChange()
       disposeSection?.()
       disposeSection = undefined
