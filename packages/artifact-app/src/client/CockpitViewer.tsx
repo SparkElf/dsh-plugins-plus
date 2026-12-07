@@ -9,6 +9,7 @@
  */
 
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { CockpitCopilot } from './CockpitCopilot.tsx'
 import { tabUrl } from './tab-url.ts'
 
 /** Addresses resolved from the host config route. */
@@ -16,6 +17,7 @@ interface ViewerConfig {
   renderBaseUrl: string
   gatewayBaseUrl: string
   dataopsWebBaseUrl: string
+  webMcpEnabled?: boolean
 }
 
 /** Message the runtime posts to its parent. */
@@ -63,6 +65,7 @@ const TOKEN_REFRESH_WAIT_MS = 5000
  */
 export function CockpitViewer({ artifactId, reloadToken }: { artifactId: string; reloadToken?: number }) {
   const frameRef = useRef<HTMLIFrameElement | null>(null)
+  const containerRef = useRef<HTMLDivElement | null>(null)
   /** iframe 加载完成后重发一次引导配置：`hello` 可能在监听器挂上之前就发出去了。 */
   const resendRef = useRef<(() => void) | null>(null)
   /** `ready` 回执：收到前持续补发 config，覆盖「hello 早于监听器」的竞态。 */
@@ -209,15 +212,18 @@ export function CockpitViewer({ artifactId, reloadToken }: { artifactId: string;
   }
   const src = renderBase(config.renderBaseUrl) + '/' + encodeURIComponent(artifactId) + (reloadToken === undefined ? '' : '?r=' + String(reloadToken))
   return (
-    <iframe
-      ref={frameRef}
-      title="驾驶舱"
-      src={src}
-      sandbox="allow-scripts allow-same-origin"
-      allow="fullscreen"
-      onLoad={() => resendRef.current?.()}
-      style={frameStyle}
-      data-artifact-viewer={artifactId}
-    />
+    <div ref={containerRef} style={{ position: 'relative', width: '100%', height: '100%', minHeight: '520px' }}>
+      <iframe
+        ref={frameRef}
+        title="驾驶舱"
+        src={src}
+        sandbox="allow-scripts allow-same-origin"
+        allow="fullscreen"
+        onLoad={() => resendRef.current?.()}
+        style={frameStyle}
+        data-artifact-viewer={artifactId}
+      />
+      <CockpitCopilot frameRef={frameRef} containerRef={containerRef} artifactId={artifactId} webMcp={config.webMcpEnabled === true} />
+    </div>
   )
 }

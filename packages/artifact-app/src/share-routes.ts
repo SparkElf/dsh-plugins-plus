@@ -12,6 +12,8 @@
  *   never grants, metadata writes, export or HTML. A temporary viewer's iframe is
  *   injected with the share token as a placeholder, never the issuer's JWT; the
  *   gateway then serves data through the workspace credential the owner shared from.
+ * - The copilot ask outlet (`/<token>/ask`) is read-only too: token-bound, rate-limited,
+ *   scoped to the published snapshot's declared calibers, and audited without credentials.
  *
  * @module share-routes
  */
@@ -19,6 +21,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import { ArtifactApi, DataOpsError, resolveCockpitAssetUrls } from './api.ts'
+import { AskHttpError, fetchArtifactHtml, readAskRequest, runAsk, type AskRateLimiter, type AskRunDeps } from './ask.ts'
 import type { Config } from './config.ts'
 import { bearerToken, readJsonBody, requestOrigin, writeJson } from './http.ts'
 import { ShareStore, shareStatus, type ShareDenyReason, type ShareRecord } from './shares.ts'
@@ -37,6 +40,8 @@ export interface ShareRouteDeps {
   config: Config
   runtime: () => Promise<string>
   echarts: () => Promise<string>
+  ask: AskRunDeps
+  shareAskRate: AskRateLimiter
 }
 
 /** One management-API failure with an HTTP status. */
@@ -294,6 +299,18 @@ export function registerShareRoutes(deps: ShareRouteDeps): void {
           await shareRender(request, response, token)
           return
         }
+        if (segments.length === 2 && segments[1] === 'ask') {
+          if (method !== 'POST') { writeJson(response, 405, { error: 'POST only' }); return }
+          try {
+            await shareAsk(request, response, token)
+          } catch (error) {
+            if (response.headersSent) { response.end(); return }
+            if (error instanceof AskHttpError) { writeJson(response, error.status, { error: error.message }); return }
+            if (error instanceof DataOpsError) { writeJson(response, error.status, { error: error.message }); return }
+            writeJson(response, 502, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
         if (segments.length >= 2 && segments[1] === 'gateway') {
           const gatewayPath = segments.slice(2).join('/')
           const match = /^api\/artifact-apps\/([^/]+)\/(query|call-api)$/u.exec(gatewayPath)
@@ -398,7 +415,7 @@ export function registerShareRoutes(deps: ShareRouteDeps): void {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
-      'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'",
+      'content-security-policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'",
     })
     response.end('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
       + '<title>' + escapeHtml(app.name) + ' · 驾驶舱分享</title><style>'
@@ -409,6 +426,7 @@ export function registerShareRoutes(deps: ShareRouteDeps): void {
       + 'iframe{flex:1;min-height:0;width:100%;border:0;display:block;background:#060a14}</style></head>'
       + '<body><header class="bar"><span class="name">' + escapeHtml(app.name) + '</span><span class="badge">只读分享</span></header>'
       + '<iframe id="cockpit-frame" src="' + escapeHtml(renderPath) + '" sandbox="allow-scripts allow-same-origin" allow="fullscreen" title="驾驶舱"></iframe>'
+      + '<script src="../copilot.js"></script>'
       + '<script>(function(){var frame=document.getElementById("cockpit-frame");var config=' + shellConfig + ';var ack=false;'
       + 'var renderSrc=frame.getAttribute("src");'
       + 'function send(){if(frame.contentWindow){frame.contentWindow.postMessage({source:"dataops-artifact-host",type:"config",payload:config},"*");}}'
@@ -421,6 +439,7 @@ export function registerShareRoutes(deps: ShareRouteDeps): void {
       + 'else if(data.type==="token:expired"){frame.src=renderSrc+(renderSrc.indexOf("?")===-1?"?":"&")+"r="+Date.now();}});'
       + 'frame.addEventListener("load",function(){send();});send();'
       + '[300,900,1800].forEach(function(delay){setTimeout(function(){if(!ack){send();}},delay);});'
+      + 'if(window.__dshCockpitCopilot&&frame&&frame.parentElement){window.__dshCockpitCopilot.mount({frame:frame,container:frame.parentElement,artifactId:' + configJson(record.cockpitId) + ',askUrl:' + configJson(token + '/ask') + ',webMcp:false});}'
       + '})();</script></body></html>')
   }
 
@@ -501,5 +520,43 @@ export function registerShareRoutes(deps: ShareRouteDeps): void {
       'cache-control': 'no-store',
     })
     response.end(result.body)
+  }
+
+  /** Read-only copilot ask for one share: token-bound, rate-limited, issuer credential serves data. */
+  async function shareAsk(request: IncomingMessage, response: ServerResponse, token: string): Promise<void> {
+    const peeked = await store.peek(token)
+    if (!peeked.ok) {
+      await store.audit({ event: 'deny', shareId: null, cockpitId: null, actor: null, detail: peeked.reason + ':ask' })
+      writeJson(response, denyStatus(peeked.reason), { error: DENY_COPY[peeked.reason].title })
+      return
+    }
+    const { record } = peeked
+    if (!deps.shareAskRate.take('share:' + token)) {
+      writeJson(response, 429, { error: '提问过于频繁，请稍后再试' })
+      return
+    }
+    const body = await readJsonBody(request, 64 * 1024)
+    const ask = readAskRequest(body)
+    if (ask.artifactId !== record.cockpitId) {
+      writeJson(response, 403, { error: '分享令牌与驾驶舱不匹配' })
+      return
+    }
+    const app = await api.getApp(record.cockpitId)
+    if (app.publishedVersion <= 0) {
+      writeJson(response, 409, { error: '分享的驾驶舱没有已发布版本' })
+      return
+    }
+    const html = await fetchArtifactHtml(api, record.cockpitId, app.publishedVersion)
+    const authorization = 'Bearer ' + await api.token()
+    await runAsk(deps.ask, {
+      request,
+      response,
+      html,
+      authorization,
+      ask,
+      audit: (detail) => {
+        void store.audit({ event: 'ask', shareId: record.id, cockpitId: record.cockpitId, actor: null, detail })
+      },
+    })
   }
 }

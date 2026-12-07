@@ -48,7 +48,7 @@ export type ShareDenyReason = 'malformed' | 'signature' | 'mismatch' | 'unknown'
 /** One audit line. `actor` is a DataOps userId when known. */
 export interface ShareAuditEvent {
   at: number
-  event: 'create' | 'update' | 'revoke' | 'open' | 'deny'
+  event: 'create' | 'update' | 'revoke' | 'open' | 'deny' | 'ask'
   shareId: string | null
   cockpitId: string | null
   actor: string | null
