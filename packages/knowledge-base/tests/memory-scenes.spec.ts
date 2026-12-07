@@ -472,6 +472,30 @@ describe('scene write surface refuses type-name titles', () => {
     const scenes = await writer.listScenes()
     expect(scenes.find(scene => scene.id === 'scene-legacy01')?.title).toBe('DSH Plus 构建链治理')
   })
+
+  it('sync regenerates an unchanged-membership ai draft whose title is a type label', async () => {
+    const { scopeRoot, writer, memberPaths } = await fixture()
+    const { writeFile, mkdir } = await import('node:fs/promises')
+    await mkdir(join(scopeRoot, '个人记忆图谱', 'scenes'), { recursive: true })
+    const refs = memberPaths.map(member => `个人记忆图谱/${member}`).join(', ')
+    await writeFile(
+      join(scopeRoot, '个人记忆图谱', 'scenes', 'scene-legacy02.md'),
+      `---\nid: memory-scene-legacy02\ntype: topic\ntitle: 场景：踩坑记录 等 2 片段\norigin: ai\nsourceRefs: [${refs}]\n---\n\n旧草稿 cues\n`,
+      'utf8',
+    )
+    const spec = { id: 'scene-legacy02', title: '场景：构建链 mirror 等 2 片段', cues: '构建链 / build chain；别名: 构建链, build chain', memberPaths }
+    await writer.syncScenes([spec])
+    const doc = await readFile(join(scopeRoot, '个人记忆图谱', 'scenes', 'scene-legacy02.md'), 'utf8')
+    expect(doc).toContain('title: 场景：构建链 mirror 等 2 片段')
+    expect(doc).toContain('构建链 / build chain')
+    expect(doc).toContain('origin: ai') // stays a disposable derived draft
+    expect(doc).not.toContain('踩坑记录')
+    // A refined (mixed) scene with unchanged membership still keeps its bytes.
+    await writer.updateScene('scene-legacy02', { title: '构建链治理', cues: '构建链 / build chain' })
+    const refined = await readFile(join(scopeRoot, '个人记忆图谱', 'scenes', 'scene-legacy02.md'), 'utf8')
+    await writer.syncScenes([spec])
+    expect(await readFile(join(scopeRoot, '个人记忆图谱', 'scenes', 'scene-legacy02.md'), 'utf8')).toBe(refined)
+  })
 })
 
 describe('curated scene lifecycle: inheritance, archive, create', () => {
