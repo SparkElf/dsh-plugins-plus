@@ -286,6 +286,25 @@ describe('memory_scenes get/list: two-stage recall round 2 (owner read)', () => 
     expect(String(result.curation)).toContain('create')
     expect(result.unassignedPaths).toHaveLength(6)
   })
+
+  it('sync output is lossless JSON even with zero drafts (no undefined values)', async () => {
+    const root = await tempRoot()
+    const guardianHost = hostFor(root, true)
+    const store = await guardianHost.storeFor('u1')
+    const a = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'L1', statement: '甲', sourceSession: 's1', privacy: 'normal' })
+    const b = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'L2', statement: '乙', sourceSession: 's1', privacy: 'normal' })
+    await tool(guardianHost).execute({ action: 'sync' }, { agent: { id: 'guardian-1' } })
+    const sceneId = (await guardianHost.graphWriterFor('u1').listScenes())[0]!.id
+    await tool(guardianHost).execute({ action: 'update', sceneId, title: '口径任务', cues: '口径 / caliber' }, { agent: { id: 'guardian-1' } })
+    // Steady state: every entry curated, zero derived drafts.
+    const result = await tool(guardianHost).execute({ action: 'sync' }, { agent: { id: 'guardian-1' } })
+    expect(result.sceneCount).toBe(0)
+    const roundTrip: unknown = JSON.parse(JSON.stringify(result))
+    expect(roundTrip).toEqual(result)
+    for (const value of Object.values(result)) expect(value).not.toBeUndefined()
+    expect(a.id).toBeTruthy()
+    expect(b.id).toBeTruthy()
+  })
 })
 
 describe('scene clustering v2: time window, cap, sub-topic split, residual pass', () => {
