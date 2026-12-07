@@ -2,8 +2,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { vi } from 'vitest'
 import { GUARDIAN_SESSION_TITLE, GuardianSessionStore, type GuardianSessionState } from '../src/guardianSession.ts'
 import { reconcileGuardianScheduleBinding, type GuardianScheduleFace } from '../src/guardianSchedule.ts'
+import { apply, LOCAL_USER_ID } from '../src/index.ts'
+import { fakeContextServices } from './helpers/fakeContextServices.ts'
 
 interface FakeItem { id: string; title: string; target: { kind: string; sessionId?: string; create?: { cwd: string } } }
 
@@ -185,5 +188,74 @@ describe('reconcileGuardianScheduleBinding — guardian.json is the binding auth
 
     await expect(reconcile()).rejects.toThrow('session_not_found')
     expect(await readFile(store.filePath('u1'), 'utf8')).toBe(rawBefore)
+  })
+})
+
+describe('startup wiring: apply schedules the guardian reconciliation', () => {
+  it('startup retargets an orphan schedule to guardian.json and logs the authoritative binding', async () => {
+    vi.useFakeTimers()
+    const bootRoot = await mkdtemp(join(tmpdir(), 'kb-guardian-boot-'))
+    const disposers: Array<() => unknown> = []
+    try {
+      const usersRoot = join(bootRoot, 'users')
+      const bootStore = new GuardianSessionStore(usersRoot)
+      await bootStore.write(state(LOCAL_USER_ID, 'session-real'))
+      await writeFile(join(usersRoot, LOCAL_USER_ID, 'settings.json'), JSON.stringify({ memoryEnabled: true }), 'utf8')
+      const rawBefore = await readFile(bootStore.filePath(LOCAL_USER_ID), 'utf8')
+      const bootSchedule = new FakeSchedule()
+      bootSchedule.items = [{ id: 'task-1', title: GUARDIAN_SESSION_TITLE, target: { kind: 'session', sessionId: 'session-orphan' } }]
+      const bootLogs = { info: [] as string[], warn: [] as string[] }
+      const ctx = {
+        ...fakeContextServices({
+          schedule: bootSchedule,
+          workspaceRegistry: { list: () => [{ path: bootRoot }], pinSession: async () => {} },
+        }),
+        inject() {},
+        effect(factory: () => () => unknown) { disposers.push(factory()) },
+        credentials: { resolve: async () => undefined },
+        webServer: { register: () => () => {} },
+        systemPrompt: { section: () => () => {} },
+        tools: { register: () => () => {} },
+        logger: {
+          info: (message: string) => bootLogs.info.push(message),
+          warn: (message: string) => bootLogs.warn.push(message),
+        },
+      }
+      const config = {
+        baseUrl: '',
+        credentialRef: 'DATAOPS_ACCESS_TOKEN',
+        timeoutMs: 1000,
+        mountPoint: join(bootRoot, 'views', 'current'),
+        actualRoot: join(bootRoot, 'actual'),
+        viewRoot: join(bootRoot, 'views'),
+        indexDir: join(bootRoot, 'index'),
+        permitted: '10.0.0.5',
+        nfsServer: 'nas.example',
+        mineruTier: 'basic',
+        mineruBackend: 'onnx',
+        mineruPort: 8000,
+        mineruMemoryMaxMiB: 4096,
+        storageMode: 'local',
+        storageProtocol: 'sshfs',
+        sshHost: 'storage.example',
+        sshUser: 'kb',
+        sshPort: 22,
+        sshKeyRef: 'KB_SSH_KEY',
+        sshRemotePath: '/srv/kb',
+        sshMountOptions: 'defaults',
+        memoryUsersRoot: usersRoot,
+      }
+      apply(ctx as never, config as never)
+      await vi.advanceTimersByTimeAsync(3100)
+      await vi.waitFor(() => expect(bootSchedule.edits).toHaveLength(1))
+      expect(bootSchedule.edits).toEqual([{ id: 'task-1', patch: { target: { kind: 'session', sessionId: 'session-real' } } }])
+      expect(await readFile(bootStore.filePath(LOCAL_USER_ID), 'utf8')).toBe(rawBefore)
+      expect(bootLogs.info.join('\n')).toContain('guardian.json authoritative and unchanged')
+      expect(bootSchedule.runs).toHaveLength(0)
+    } finally {
+      for (const dispose of disposers) await dispose()
+      vi.useRealTimers()
+      await rm(bootRoot, { recursive: true, force: true })
+    }
   })
 })
