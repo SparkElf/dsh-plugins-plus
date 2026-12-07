@@ -458,10 +458,15 @@ export class MemoryGraphWriter {
         continue
       }
       const sameMembers = JSON.stringify(doc.memberPaths) === JSON.stringify(spec.memberPaths)
-      if (sameMembers && !doc.archived) continue // keep the refined bytes untouched
-      const front: YamlRecord = { ...doc.front, sourceRefs: scopeRefs }
+      // An unrefined derived draft whose title is a pure type label is
+      // regenerated even when membership is unchanged: a type name never names
+      // a scene, and an `origin: ai` draft carries no curation to preserve.
+      const staleTypeDraft = doc.origin === 'ai'
+        && isTypeOnlySceneTitle(typeof doc.front.title === 'string' ? doc.front.title : '')
+      if (sameMembers && !doc.archived && !staleTypeDraft) continue // keep the refined bytes untouched
+      const front: YamlRecord = { ...doc.front, sourceRefs: scopeRefs, ...(staleTypeDraft ? { title: spec.title } : {}) }
       if (doc.archived) delete front.status // re-derived membership revives the scene
-      await this.writeSceneDocument(rel, front, doc.body)
+      await this.writeSceneDocument(rel, front, staleTypeDraft ? spec.cues : doc.body)
     }
 
     // Stale derived documents go; curated ones stay with their recorded membership.
