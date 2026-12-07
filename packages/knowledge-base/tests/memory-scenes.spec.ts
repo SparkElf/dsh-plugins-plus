@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MemoryStore } from '../src/memoryStore.ts'
 import { MemoryGraphWriter, SCENE_MEMBER_EDGE_TYPE } from '../src/memoryGraphWriter.ts'
-import { clusterMemoryScenes, sceneSpecFromCluster, type SceneMemberInput } from '../src/memoryScenes.ts'
+import { clusterMemoryScenes, isTypeFacetToken, isTypeOnlySceneTitle, sceneSpecFromCluster, type SceneMemberInput } from '../src/memoryScenes.ts'
 import { createMemoryRecordTools, type MemoryRecordToolHost } from '../src/memoryRecordTool.ts'
 import { isMemoryDocPath } from '../src/ftsIndex.ts'
 import { loadGraph, validateGraph } from '../src/graphModel.ts'
@@ -365,6 +365,112 @@ describe('scene clustering v2: time window, cap, sub-topic split, residual pass'
     ])
     const spec = sceneSpecFromCluster(clusters[0]!)
     expect(spec.cues).toContain('时间跨度（time span）: 2026-11-01 ~ 2026-11-04')
+  })
+})
+
+describe('semantic topics: type words are facets, never scene containers', () => {
+  const day = (offset: number): string => new Date(Date.UTC(2026, 10, 1 + offset)).toISOString()
+
+  it('type facet tags/entities do not link cross-session entries', () => {
+    const clusters = clusterMemoryScenes([
+      member('a', 'lesson/a.md', { type: 'lesson', tags: ['踩坑', 'lesson'], createdAt: day(0) }),
+      member('b', 'lesson/b.md', { type: 'lesson', tags: ['踩坑', 'lesson'], createdAt: day(1) }),
+      member('c', 'fact/c.md', { entities: ['事实'], createdAt: day(0) }),
+      member('d', 'fact/d.md', { entities: ['事实'], createdAt: day(1) }),
+    ])
+    expect(clusters).toHaveLength(0)
+    // One semantic tag on top of the type facets still links (residual pass).
+    const mixed = clusterMemoryScenes([
+      member('a', 'lesson/a.md', { type: 'lesson', tags: ['踩坑', 'lesson', '构建链'], createdAt: day(0) }),
+      member('b', 'lesson/b.md', { type: 'lesson', tags: ['踩坑', 'lesson', '构建链'], createdAt: day(1) }),
+    ])
+    expect(mixed).toHaveLength(1)
+    expect(mixed[0]!.tags).toEqual(['构建链'])
+  })
+
+  it('isTypeFacetToken covers type names, drawer labels and trigger fallbacks', () => {
+    for (const token of ['踩坑记录', '事实记录', '偏好', '教训', 'SOP', '记忆日志', 'lesson', 'pitfall', '空闲触发', 'dream']) {
+      expect(isTypeFacetToken(token)).toBe(true)
+    }
+    for (const token of ['构建链', '公安月报', 'mirror', '盒子部署']) {
+      expect(isTypeFacetToken(token)).toBe(false)
+    }
+  })
+
+  it('draft title skips type-label member titles and uses semantic tokens instead', () => {
+    const clusters = clusterMemoryScenes([
+      member('a', 'lesson/a.md', { type: 'lesson', title: '踩坑记录', sourceSession: 's', tags: ['构建链', 'mirror', '踩坑'], createdAt: day(0) }),
+      member('b', 'lesson/b.md', { type: 'lesson', title: '踩坑记录', sourceSession: 's', tags: ['构建链', 'mirror', 'lesson'], createdAt: day(1) }),
+      member('c', 'lesson/c.md', { type: 'lesson', title: '踩坑记录', sourceSession: 's', tags: ['构建链', 'pin'], createdAt: day(2) }),
+    ])
+    expect(clusters).toHaveLength(1)
+    const spec = sceneSpecFromCluster(clusters[0]!)
+    expect(spec.title).not.toContain('踩坑记录')
+    expect(spec.title).toContain('构建链')
+    expect(spec.cues).toContain('语义主题')
+  })
+
+  it('draft title keeps a real member title; a signal-less cluster gets a rename-me placeholder, never a type name', () => {
+    const named = clusterMemoryScenes([
+      member('a', 'fact/a.md', { title: '公安月报口径', sourceSession: 's', createdAt: day(0) }),
+      member('b', 'fact/b.md', { title: '事实记录', sourceSession: 's', createdAt: day(1) }),
+    ])
+    expect(sceneSpecFromCluster(named[0]!).title).toContain('公安月报口径')
+    const signalLess = clusterMemoryScenes([
+      member('a', 'lesson/a.md', { type: 'lesson', title: '踩坑记录', sourceSession: 's', createdAt: day(0) }),
+      member('b', 'fact/b.md', { title: '事实记录', sourceSession: 's', createdAt: day(1) }),
+    ])
+    const spec = sceneSpecFromCluster(signalLess[0]!)
+    expect(spec.title).toContain('待命名主题')
+    expect(isTypeOnlySceneTitle(spec.title)).toBe(false)
+  })
+
+  it('isTypeOnlySceneTitle recognizes bare and derived-wrapped type labels only', () => {
+    for (const title of ['踩坑记录', '场景：事实记录 等 6 片段', '场景：空闲触发 等 5 片段', 'SOP', 'lesson', '场景：记忆日志（3 片段）', '  教训  ']) {
+      expect(isTypeOnlySceneTitle(title)).toBe(true)
+    }
+    for (const title of ['DSH Plus 构建链治理', '交互巡检与开发工作流 SOP', '公安月报', '场景：构建链 mirror 等 10 片段', '记忆系统自身']) {
+      expect(isTypeOnlySceneTitle(title)).toBe(false)
+    }
+  })
+})
+
+describe('scene write surface refuses type-name titles', () => {
+  async function fixture() {
+    const root = await tempRoot()
+    const scopeRoot = join(root, 'personal', 'u1')
+    const store = new MemoryStore(join(scopeRoot, '个人记忆图谱'), { now: () => NOW })
+    const writer = new MemoryGraphWriter({ scopeRoot, now: () => NOW })
+    const a = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K1', statement: '甲', privacy: 'normal' })
+    const b = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K2', statement: '乙', privacy: 'normal' })
+    return { root, scopeRoot, store, writer, memberPaths: [`fact/${a.id}.md`, `fact/${b.id}.md`] }
+  }
+
+  it('createScene refuses a pure type label but accepts a topic mentioning SOP', async () => {
+    const { writer, memberPaths } = await fixture()
+    await expect(writer.createScene({ title: '踩坑记录', cues: 'x / y', memberPaths }))
+      .rejects.toThrow(/semantic topic/)
+    await expect(writer.createScene({ title: '场景：事实记录 等 2 片段', cues: 'x / y', memberPaths }))
+      .rejects.toThrow(/semantic topic/)
+    const created = await writer.createScene({ title: '交互巡检与开发工作流 SOP', cues: '巡检 / patrol', memberPaths })
+    expect(created.members).toBe(2)
+  })
+
+  it('updateScene refuses a type-name rename; cues-only refinement of a legacy type-titled scene still works', async () => {
+    const { scopeRoot, writer, memberPaths } = await fixture()
+    const created = await writer.createScene({ title: '口径任务', cues: '口径 / caliber', memberPaths })
+    await expect(writer.updateScene(created.id, { title: 'SOP' })).rejects.toThrow(/semantic topic/)
+    await expect(writer.updateScene(created.id, { title: '教训' })).rejects.toThrow(/semantic topic/)
+    // A legacy scene document with a type title (pre-fix derived output) can
+    // still be refined cues-only, and renamed to a semantic topic.
+    const legacyRel = join(scopeRoot, '个人记忆图谱', 'scenes', 'scene-legacy01.md')
+    const { writeFile, mkdir } = await import('node:fs/promises')
+    await mkdir(join(scopeRoot, '个人记忆图谱', 'scenes'), { recursive: true })
+    await writeFile(legacyRel, '---\nid: memory-scene-legacy01\ntype: topic\ntitle: 场景：踩坑记录 等 2 片段\norigin: ai\n---\n\n旧草稿\n', 'utf8')
+    await expect(writer.updateScene('scene-legacy01', { cues: '构建链 / build chain' })).resolves.toMatchObject({ updated: true })
+    await writer.updateScene('scene-legacy01', { title: 'DSH Plus 构建链治理' })
+    const scenes = await writer.listScenes()
+    expect(scenes.find(scene => scene.id === 'scene-legacy01')?.title).toBe('DSH Plus 构建链治理')
   })
 })
 

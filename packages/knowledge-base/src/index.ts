@@ -8482,10 +8482,12 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
         + '扫描结束调用 memory_rule_governance 记录观测并应用提权/强制决策（决策是 AGENTS.md 内化候选证据，不再注入 system prompt），偏好纠正走记忆更新不计数。',
       '通用必须内化（dream 顺带）：按 guardian.md「AGENTS.md 内化」把严格通用或计数超阈+较通用的 lesson/preference/fact '
         + 'curate 进 AGENTS.md 守护区（memory_agents_md，围栏+150 行硬上限+git 留痕）；显式用户全局硬指令直接写入。',
-      '场景图谱（dream 顺带）：调用 memory_scenes(sync)——聚类按 sourceSession+共享 entities/tags+7 天时间窗，'
+      '场景图谱（dream 顺带）：场景=有具体语义的主题（项目/领域/任务事件，如「DSH Plus 构建链治理」「公安月报」），不是类型分组——'
+        + '禁止用类型名（踩坑记录/事实记录/偏好/教训/SOP/记忆日志/空闲触发等）作场景标题，类型只是过滤 facet，不占场景容器。'
+        + '调用 memory_scenes(sync)：聚类按 sourceSession+共享语义 entities/tags+7 天时间窗（类型词不参与聚类），'
         + '单簇上限 12 成员、超限按子主题/时间/会话拆分，未归属条目走宽松残余聚类；精炼场景自动继承后继簇，空场景自动归档。'
-        + 'sync 返回 unassignedEntries：≥5 时把未归属记忆按主题用 memory_scenes(create) 新建场景（title+cues 带中英别名），'
-        + '再对草稿场景逐个 memory_scenes(update) 精修 cues；过宽的自建场景主动拆细；跨场景关联用 kg_add 总图 links。',
+        + 'sync 后逐个 memory_scenes(update) 把草稿标题精修为语义主题、cues 补中英别名；'
+        + 'unassignedEntries ≥5 时把未归属记忆按内容主题用 memory_scenes(create) 新建场景；过宽的场景主动拆细（单场景 ≤12 成员）；跨场景关联用 kg_add 总图 links。',
       '若收到存储报错告警，先按「存储报错自愈」诊断修复存储，再整理。',
       '只处理投递到本会话的消息，串行处理，不为单条消息新建会话。',
     ].join('\n')

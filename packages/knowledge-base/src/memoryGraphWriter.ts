@@ -63,6 +63,7 @@ import {
 import { parseSimpleYaml, stringifySimpleYaml, writeFileAtomic, type YamlRecord } from './memoryBindings.ts'
 import { isSafeMemorySlug } from './memoryTypes.ts'
 import { clipMemoryLine, firstMemorySentence, looksTechnicalMemoryValue } from './memoryDisplay.ts'
+import { isTypeOnlySceneTitle } from './memoryScenes.ts'
 
 /** Default memory tree folder inside a personal scope. */
 export const PERSONAL_MEMORY_FOLDER = '个人记忆图谱'
@@ -503,6 +504,12 @@ export class MemoryGraphWriter {
     if (title === '' || cues === '') {
       throw new MemoryGraphWriterError('invalid-option', 'scene title and cues must be non-empty')
     }
+    if (isTypeOnlySceneTitle(title)) {
+      throw new MemoryGraphWriterError(
+        'invalid-option',
+        `scene title must name one semantic topic (project/domain/task event); a memory-type label is a filter facet, not a scene: ${JSON.stringify(spec.title)}`,
+      )
+    }
     if (!Array.isArray(spec.memberPaths) || spec.memberPaths.length === 0) {
       throw new MemoryGraphWriterError('invalid-option', 'scene memberPaths must be a non-empty array of memory document paths')
     }
@@ -637,6 +644,12 @@ export class MemoryGraphWriter {
     }
     const { front, body } = splitSceneFrontMatter(text)
     const title = patch.title?.trim() ?? (typeof front.title === 'string' ? front.title : sceneId)
+    if (patch.title !== undefined && isTypeOnlySceneTitle(title)) {
+      throw new MemoryGraphWriterError(
+        'invalid-option',
+        `scene title must name one semantic topic (project/domain/task event); a memory-type label is a filter facet, not a scene: ${JSON.stringify(patch.title)}`,
+      )
+    }
     const cues = patch.cues?.trim() ?? body
     // parseSimpleYaml reads scalars as strings; the graph loader needs a real
     // boolean for internalizable, so coerce it back before re-serializing.
