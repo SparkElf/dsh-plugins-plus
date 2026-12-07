@@ -129,6 +129,7 @@ import {
   type GuardianAgentRef,
   type GuardianSessionHost,
 } from './guardianSession.ts'
+import { reconcileGuardianScheduleBinding, type GuardianScheduleFace } from './guardianSchedule.ts'
 import { createMemoryGuardianTools, type MemoryGuardianToolHost } from './memoryGuardianTool.ts'
 import { installMemoryTriggers } from './memoryTriggers.ts'
 import { clusterMemoryScenes, sceneSpecFromCluster } from './memoryScenes.ts'
@@ -8500,16 +8501,6 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
       '若收到存储报错告警，先按「存储报错自愈」诊断修复存储，再整理。',
       '只处理投递到本会话的消息，串行处理，不为单条消息新建会话。',
     ].join('\n')
-    interface GuardianScheduleFace {
-      list(request?: { limit?: number }): Promise<{ items: Array<{ id: string; title: string; target: { kind: string; sessionId?: string } }> }>
-      create(request: {
-        title: string
-        prompt: string
-        timing: { kind: 'daily'; daily: { time: string; time_zone: string } }
-        target: { kind: 'new_once'; create: { cwd: string } }
-      }): Promise<{ id: string; target: { kind: string; sessionId?: string } }>
-      run(request: { id: string }): Promise<unknown>
-    }
     const setupGuardianSchedule = async (attempt: number): Promise<void> => {
       try {
         const settings = await memorySettings.read(LOCAL_USER_ID)
@@ -8521,48 +8512,26 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
           return
         }
         const cwd = registry.list()[0]?.path ?? process.cwd()
-        const existing = (await schedule.list({ limit: 200 })).items
-          .find(item => item.title === GUARDIAN_SESSION_TITLE && item.target.sessionId !== undefined)
-        let taskId: string
-        let sessionId: string
-        let sessionExists: boolean
-        if (existing !== undefined && existing.target.sessionId !== undefined) {
-          taskId = existing.id
-          sessionId = existing.target.sessionId
-          // A `session` target means the new_once session was already delivered and
-          // exists; `new_once` means it is reserved but not yet created.
-          sessionExists = existing.target.kind === 'session'
-        } else {
-          const entry = await schedule.create({
-            title: GUARDIAN_SESSION_TITLE,
-            prompt: guardianTaskPrompt,
-            timing: { kind: 'daily', daily: { time: '03:00:00', time_zone: 'Asia/Shanghai' } },
-            target: { kind: 'new_once', create: { cwd } },
-          })
-          taskId = entry.id
-          if (entry.target.sessionId === undefined) throw new Error('schedule new_once did not reserve a session id')
-          sessionId = entry.target.sessionId
-          sessionExists = false
-        }
+        // guardian.json owns the binding; the schedule target follows it.
+        const binding = await reconcileGuardianScheduleBinding({
+          store: new GuardianSessionStore(memoryUsersRoot),
+          userId: LOCAL_USER_ID,
+          schedule,
+          cwd,
+          prompt: guardianTaskPrompt,
+          logger: host.logger,
+        })
         // Bound only the guardian's own subagent tree at the user's configured
         // concurrency; ordinary sessions keep the host default. Applied on every
         // setup attempt so a retry (or a fresh mount) re-reads the latest setting.
-        applyGuardianSubagentLimit(ctx.get('subagents'), sessionId, settings.guardianMaxSubagents)
-        // Point the guardian identity at the schedule's reused session so the
-        // idle/compaction/self-heal triggers deliver to it instead of forking.
-        const store = new GuardianSessionStore(memoryUsersRoot)
-        const prior = await store.read(LOCAL_USER_ID).catch(() => undefined)
-        if (prior?.sessionId !== sessionId) {
-          const now = new Date().toISOString()
-          await store.write({ version: 1, userId: LOCAL_USER_ID, sessionId, title: GUARDIAN_SESSION_TITLE, createdAt: prior?.createdAt ?? now, updatedAt: now })
-        }
+        applyGuardianSubagentLimit(ctx.get('subagents'), binding.sessionId, settings.guardianMaxSubagents)
         // Create the session only when it does not exist yet; reusing an existing
         // session must not re-deliver the prompt on every restart.
-        if (!sessionExists) await schedule.run({ id: taskId })
+        if (!binding.sessionExists) await schedule.run({ id: binding.taskId })
         // The session may not be stored yet when run resolves; retry the pin.
         const pinGuardian = async (tries: number): Promise<void> => {
           try {
-            await registry.pinSession(sessionId)
+            await registry.pinSession(binding.sessionId)
           } catch {
             if (tries < 8) setTimeout(() => { void pinGuardian(tries + 1) }, 2000)
           }
