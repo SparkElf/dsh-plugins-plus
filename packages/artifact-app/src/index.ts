@@ -37,7 +37,7 @@ import {
 } from './open-hub.ts'
 import { registerShareRoutes } from './share-routes.ts'
 import { ShareStore } from './shares.ts'
-import { assertCockpitHtml, cockpitCsp, injectCockpitRuntime } from './templates.ts'
+import { assertCockpitHtml, cockpitCsp, injectCockpitRuntime, isHostedCockpit } from './templates.ts'
 import { registerCockpitTools } from './tools.ts'
 
 export const Config = ConfigSchema
@@ -266,6 +266,17 @@ export function apply(ctx: Context, config: ConfigValues): void {
         }
         // 组件是参考实现，没有 artifactApp 契约标记；只有应用/驾驶舱模板才校验。
         if (!isComponent) assertCockpitHtml(body.html, config.htmlMaxBytes)
+        // 托管外部 BI：纯全幅 iframe 正文原样透传，不注入主题/SDK/ECharts，忠实外部原生 UI。
+        if (isHostedCockpit(body.html)) {
+          response.writeHead(200, {
+            'content-type': 'text/html; charset=utf-8',
+            'content-security-policy': cockpitCsp(requestOrigin(request)),
+            'x-content-type-options': 'nosniff',
+            'cache-control': 'no-store',
+          })
+          response.end(body.html)
+          return
+        }
         // 把 asset://<逻辑名> 解析成素材 URL（shared 优先，模板素材需模板 id；当前应用没记模板时退化为 shared）
         const resolvedHtml = await resolveCockpitAssetUrls(api, body.html, body.templateId ?? undefined)
         const withRuntime = injectCockpitRuntime(resolvedHtml, {

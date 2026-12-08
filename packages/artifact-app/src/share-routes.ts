@@ -25,7 +25,7 @@ import { AskHttpError, fetchArtifactHtml, readAskRequest, runAsk, type AskRateLi
 import type { Config } from './config.ts'
 import { bearerToken, readJsonBody, requestOrigin, writeJson } from './http.ts'
 import { ShareStore, shareStatus, type ShareDenyReason, type ShareRecord } from './shares.ts'
-import { assertCockpitHtml, cockpitCsp, injectCockpitRuntime } from './templates.ts'
+import { assertCockpitHtml, cockpitCsp, injectCockpitRuntime, isHostedCockpit } from './templates.ts'
 
 /** Prefix of the browser-facing share viewer: `/<token>[/render|/gateway/…]`. */
 export const SHARE_VIEW_PATH = '/dsh-artifact-app/share'
@@ -402,6 +402,24 @@ export function registerShareRoutes(deps: ShareRouteDeps): void {
     // .../share/；相对 src 让 iframe 继承门户 per-tab 挂载前缀（/dsh/t/<token>/），
     // 根绝对路径会在同源代理下丢失前缀与路由令牌。
     const renderPath = token + '/render'
+    // 托管外部 BI（artifact-app-hosted meta）：入口页必须是纯全幅 iframe，
+    // 无品牌顶栏、无「只读分享」badge、无 copilot——忠实外部系统原生 UI，不夹杂壳私货。
+    const published = await api.getAppHtml(record.cockpitId, app.publishedVersion)
+    if (isHostedCockpit(published.html)) {
+      response.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'",
+      })
+      response.end('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+        + '<title>' + escapeHtml(app.name) + '</title><style>'
+        + 'html,body{margin:0;padding:0;height:100%;overflow:hidden}'
+        + 'iframe{display:block;width:100%;height:100%;border:0}</style></head>'
+        // allow-forms：外部 BI 登录表单需要同源代理页内提交（sandbox 传播到嵌套 iframe）。
+        + '<body><iframe id="cockpit-frame" src="' + escapeHtml(renderPath) + '" sandbox="allow-scripts allow-same-origin allow-forms" allow="fullscreen" title="' + escapeHtml(app.name) + '"></iframe></body></html>')
+      return
+    }
     const shellConfig = configJson({
       artifactId: record.cockpitId,
       token: dataToken,
@@ -473,6 +491,17 @@ export function registerShareRoutes(deps: ShareRouteDeps): void {
     // issuer's authority is what the share token delegates for this read.
     const body = await api.getAppHtml(record.cockpitId, app.publishedVersion)
     assertCockpitHtml(body.html, config.htmlMaxBytes)
+    // 托管纯嵌入：正文原样透传，不注入主题重置/SDK/ECharts，视觉与直连外部系统一致。
+    if (isHostedCockpit(body.html)) {
+      response.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': cockpitCsp(requestOrigin(request)),
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'no-store',
+      })
+      response.end(body.html)
+      return
+    }
     const resolved = await resolveCockpitAssetUrls(api, body.html, body.templateId ?? undefined)
     const withRuntime = injectCockpitRuntime(resolved, {
       runtimeJs: await deps.runtime(),

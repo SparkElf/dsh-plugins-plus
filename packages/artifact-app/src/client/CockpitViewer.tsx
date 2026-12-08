@@ -217,7 +217,9 @@ export function CockpitViewer({ artifactId, reloadToken }: { artifactId: string;
         ref={frameRef}
         title="驾驶舱"
         src={src}
-        sandbox="allow-scripts allow-same-origin"
+        // allow-forms 与 entry shell/render CSP 同合同：托管外部 BI 的登录表单
+        // （同源代理 /bi-proxy/ 登录门）需要提交，sandbox 标志传播到嵌套 iframe。
+        sandbox="allow-scripts allow-same-origin allow-forms"
         allow="fullscreen"
         onLoad={() => resendRef.current?.()}
         style={frameStyle}
