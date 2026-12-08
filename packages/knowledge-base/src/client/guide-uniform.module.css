@@ -1,8 +1,11 @@
 /*
  * Uniform start-guide tiles for the host right-sidebar guide.
  *
- * This sheet is the single owner of the guide's tile geometry; better-sidebar
- * carries no `[data-sidebar-right-guide]` override. The 0.2.3 host GuideBody
+ * This sheet owns the guide's tile geometry only while the host guide renders
+ * bare. better-sidebar's start-page takeover marks the same root with
+ * data-dsh-guide-grid and owns that layout itself, so every guide selector
+ * here carries :not([data-dsh-guide-grid]) and yields to the takeover grid.
+ * The 0.2.3 host GuideBody
  * renders guide > div.entryCell > slot outlet > button entry, with the hero
  * compass and the More card as span siblings. The outlet ships
  * display: contents inline and must stay a non-box, so the square cell is the
@@ -16,7 +19,7 @@
  * cell clips the description line, leaving icon plus name like panel tiles.
  */
 
-[data-sidebar-right-guide] {
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) {
   display: grid !important;
   grid-template-columns: repeat(auto-fill, minmax(96px, 120px)) !important;
   place-content: center !important;
@@ -27,7 +30,7 @@
 }
 
 /* Legacy wrapper cells one level down, without a host slot outlet inside. */
-[data-sidebar-right-guide] div:has(> [data-sidebar-right-guide-entry]):not([data-slot]) {
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) div:has(> [data-sidebar-right-guide-entry]):not([data-slot]) {
   display: grid !important;
   grid-template-columns: repeat(auto-fill, minmax(96px, 120px)) !important;
   place-content: center !important;
@@ -36,8 +39,8 @@
 }
 
 /* The square cell: the host entryCell, or a legacy direct-entry wrapper. */
-[data-sidebar-right-guide] > div:has(> [data-sidebar-right-guide-entry]),
-[data-sidebar-right-guide] > div:has(> [data-slot="sidebar.right.tab.guide.entry"]) {
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) > div:has(> [data-sidebar-right-guide-entry]),
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) > div:has(> [data-slot="sidebar.right.tab.guide.entry"]) {
   width: 100% !important;
   min-width: 0 !important;
   max-width: none !important;
@@ -52,7 +55,7 @@
 }
 
 /* The entry fills its cell as a centred icon-over-name stack. */
-[data-sidebar-right-guide] [data-sidebar-right-guide-entry] {
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) [data-sidebar-right-guide-entry] {
   box-sizing: border-box !important;
   aspect-ratio: 1 / 1 !important;
   display: flex !important;
@@ -72,12 +75,12 @@
 
 /* Panel tiles show icon plus name; the description line is hidden. Entry
    descriptions across plugins carry a desc/description class suffix. */
-[data-sidebar-right-guide] [data-sidebar-right-guide-entry] [class*="desc" i],
-[data-sidebar-right-guide] [data-sidebar-right-guide-entry] [class*="description" i] {
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) [data-sidebar-right-guide-entry] [class*="desc" i],
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) [data-sidebar-right-guide-entry] [class*="description" i] {
   display: none !important;
 }
 
-[data-sidebar-right-guide] [data-sidebar-right-guide-entry] span {
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) [data-sidebar-right-guide-entry] span {
   white-space: normal !important;
   overflow: hidden !important;
   text-overflow: clip !important;
@@ -86,7 +89,7 @@
 }
 
 /* The text block centres under the icon instead of stretching the cell. */
-[data-sidebar-right-guide] [data-sidebar-right-guide-entry] > span:last-child {
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) [data-sidebar-right-guide-entry] > span:last-child {
   align-items: center !important;
   width: 100% !important;
   flex: 0 1 auto !important;
@@ -95,19 +98,19 @@
 }
 
 /* Keyboard shortcuts do not fit a tile. */
-[data-sidebar-right-guide] kbd,
-[data-sidebar-right-guide] span:has(> kbd) {
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) kbd,
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) span:has(> kbd) {
   display: none !important;
 }
 
 /* The terminal card carries a shell-menu chevron. Keep it inline with the
    label, but cap the row and trigger at the title's line height so the 28px
    button cannot inflate the text block or push the icon upward. */
-[data-sidebar-right-guide] [data-sidebar-right-guide-entry="terminal"] {
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) [data-sidebar-right-guide-entry="terminal"] {
   position: relative !important;
 }
 
-[data-sidebar-right-guide] [data-sidebar-right-guide-entry="terminal"] [class*="titleRow"] {
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) [data-sidebar-right-guide-entry="terminal"] [class*="titleRow"] {
   position: static !important;
   display: flex !important;
   flex-direction: row !important;
@@ -119,9 +122,9 @@
   gap: 2px !important;
 }
 
-[data-sidebar-right-guide] [data-sidebar-right-guide-entry="terminal"] [class*="menu"],
-[data-sidebar-right-guide] [data-sidebar-right-guide-entry="terminal"] [class*="trigger"],
-[data-sidebar-right-guide] [data-sidebar-right-guide-entry="terminal"] button:not([class*="main"]) {
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) [data-sidebar-right-guide-entry="terminal"] [class*="menu"],
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) [data-sidebar-right-guide-entry="terminal"] [class*="trigger"],
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) [data-sidebar-right-guide-entry="terminal"] button:not([class*="main"]) {
   position: static !important;
   right: auto !important;
   top: auto !important;
@@ -135,7 +138,7 @@
   z-index: 1 !important;
 }
 
-[data-sidebar-right-guide] [data-sidebar-right-guide-entry="terminal"] [class*="title"] {
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) [data-sidebar-right-guide-entry="terminal"] [class*="title"] {
   white-space: nowrap !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
@@ -143,17 +146,17 @@
 
 /* The hero compass and the More card span the row instead of becoming
    narrow grid cells. */
-[data-sidebar-right-guide] > span {
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) > span {
   grid-column: 1 / -1 !important;
   justify-self: center !important;
 }
 
-[data-sidebar-right-guide] > span:first-child {
+[data-sidebar-right-guide]:not([data-dsh-guide-grid]) > span:first-child {
   margin: 4px 0 8px !important;
 }
 
 @media (max-width: 640px) {
-  [data-sidebar-right-guide] {
+  [data-sidebar-right-guide]:not([data-dsh-guide-grid]) {
     grid-template-columns: repeat(auto-fill, minmax(88px, 108px)) !important;
     padding: 12px !important;
   }
