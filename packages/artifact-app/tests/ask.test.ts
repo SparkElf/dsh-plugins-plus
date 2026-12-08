@@ -169,7 +169,7 @@ const scriptedLlm = (modifySql: string): AskLlmFace & { prompts: string[] } => {
     async *stream(options) {
       prompts.push((options.system ?? '') + '\n' + options.messages.map((message) => message.content.map((part) => part.text).join('')).join('\n'))
       const system = options.system ?? ''
-      const text = system.includes('只输出 JSON：{"sql"')
+      const text = system.includes('只输出一个 JSON 对象')
         ? JSON.stringify({ sql: modifySql })
         : system.includes('JSON 字符串数组')
           ? '["按区域下钻看构成？","同比去年如何？"]'
@@ -361,10 +361,70 @@ describe('runAsk schema injection for time/dimension follow-ups', () => {
       ask: { artifactId: 'app-1', provenance: prov, mode: 'ask', question: '上一周期金额环比变化多少？' },
     })
     expect(record.status).toBe(200)
-    const modifyPrompt = llm.prompts.find((prompt) => prompt.includes('只输出 JSON：{"sql"'))
+    const modifyPrompt = llm.prompts.find((prompt) => prompt.includes('只输出一个 JSON 对象'))
     expect(modifyPrompt).toBeDefined()
     expect(modifyPrompt).toContain('表结构')
     expect(modifyPrompt).toContain('order_date')
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('runAsk JSON-contract retry on prose response', () => {
+  /** llm face that returns prose on the first JSON request and valid JSON on the retry. */
+  const proseThenJson = (json: string, kind: 'object' | 'array') => {
+    const state = { calls: 0, prompts: [] as string[] }
+    const llm: AskLlmFace = {
+      async *stream(options) {
+        const system = options.system ?? ''
+        state.prompts.push(system)
+        let text: string
+        if (system.includes('只输出一个 JSON 对象') || system.includes('只输出一个 JSON 字符串数组')) {
+          state.calls += 1
+          text = state.calls === 1 ? '抱歉，我需要更多信息才能回答。' : json
+        } else {
+          text = '答案为 100。'
+        }
+        yield { type: 'block-start', index: 0 }
+        for (const piece of text.match(/.{1,7}/gu) ?? []) yield { type: 'text-delta', index: 0, text: piece }
+        yield { type: 'finish', index: 0 }
+      },
+    }
+    return { llm, state, kind }
+  }
+
+  it('retries the SQL modification once when the model first returns prose', async () => {
+    const api = new ArtifactApi('http://dataops.test', { resolve: async () => 'ws-jwt' }, 5000)
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      status: 200, ok: true,
+      text: async () => JSON.stringify({ status: 'completed', columns: ['month', 'amount'], rows: [['2026-11', 100]], rowCount: 1 }),
+      headers: { get: () => 'application/json; charset=utf-8' },
+    })))
+    const { llm, state } = proseThenJson(JSON.stringify({ sql: "SELECT month, SUM(amount) AS amount FROM sales WHERE month = '2026-11' GROUP BY month LIMIT 10" }), 'object')
+    const { request, response, record } = fakeHttp()
+    await runAsk({ api, conversations: new AskConversations(), llm: () => llm, model: () => fakeModel, logger: { warn: () => undefined } }, {
+      request: request as never, response: response as never, html: HTML, authorization: 'Bearer ws-jwt',
+      ask: { artifactId: 'app-1', provenance: PROVENANCE, mode: 'ask', question: '11 月销售额多少？' },
+    })
+    expect(record.status).toBe(200)
+    expect(state.calls).toBe(2)
+    expect(record.body).toContain('truth-table')
+    expect(record.body).not.toContain('RUN_ERROR')
+    vi.unstubAllGlobals()
+  })
+
+  it('retries suggestion generation once when the model first returns prose', async () => {
+    const api = new ArtifactApi('http://dataops.test', { resolve: async () => 'ws-jwt' }, 5000)
+    vi.stubGlobal('fetch', vi.fn(async () => ({ status: 200, ok: true, text: async () => '{}', headers: { get: () => 'application/json; charset=utf-8' } })))
+    const { llm, state } = proseThenJson('["环比上一周期？","口径是什么？"]', 'array')
+    const { request, response, record } = fakeHttp()
+    await runAsk({ api, conversations: new AskConversations(), llm: () => llm, model: () => fakeModel, logger: { warn: () => undefined } }, {
+      request: request as never, response: response as never, html: HTML, authorization: 'Bearer ws-jwt',
+      ask: { artifactId: 'app-1', provenance: PROVENANCE, mode: 'suggest', question: '' },
+    })
+    expect(record.status).toBe(200)
+    expect(state.calls).toBe(2)
+    expect(record.body).toContain('suggestions')
+    expect(record.body).not.toContain('RUN_ERROR')
     vi.unstubAllGlobals()
   })
 })
