@@ -44,6 +44,9 @@ const fakeHost = (fetchImpl: typeof fetch) => {
     inject() {},
     credentials: { async resolve() { return { value: 'token' } } },
     webServer: {
+      // `inject` waits for the listener, so the real service always answers an
+      // origin here; the stand-in mirrors that contract.
+      getOrigin: () => 'http://127.0.0.1:3080',
       register(route: { handler: (req: unknown, res: unknown) => Promise<void> | void }) {
         routes.push(route)
         return () => undefined

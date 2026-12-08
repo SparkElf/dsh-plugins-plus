@@ -213,7 +213,12 @@ describe('startup wiring: apply schedules the guardian reconciliation', () => {
         inject() {},
         effect(factory: () => () => unknown) { disposers.push(factory()) },
         credentials: { resolve: async () => undefined },
-        webServer: { register: () => () => {} },
+        webServer: {
+          // `inject` waits for the listener, so the real service always answers an
+          // origin here; the stand-in mirrors that contract.
+          getOrigin: () => 'http://127.0.0.1:3080',
+          register: () => () => {},
+        },
         systemPrompt: { section: () => () => {} },
         tools: { register: () => () => {} },
         logger: {

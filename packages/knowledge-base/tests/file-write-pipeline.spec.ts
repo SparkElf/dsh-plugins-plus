@@ -308,7 +308,12 @@ describe('an applied tool writes a searchable document end to end', () => {
       inject() {},
       effect: (factory: () => () => unknown) => factory(),
       credentials: { resolve: async () => ({ value: 't', source: 'test' }) },
-      webServer: { register: () => () => undefined },
+      webServer: {
+        // `inject` waits for the listener, so the real service always answers an
+        // origin here; the stand-in mirrors that contract.
+        getOrigin: () => 'http://127.0.0.1:3080',
+        register: () => () => undefined,
+      },
       tools: { register: (definition: { name: string }) => { tools.set(definition.name, definition as never); return () => undefined } },
       logger: { info() {}, warn() {} },
     }
