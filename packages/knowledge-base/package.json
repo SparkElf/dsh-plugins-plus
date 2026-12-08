@@ -1,6 +1,6 @@
 {
   "name": "@sparkelf/dsh-knowledge-base",
-  "version": "0.6.60",
+  "version": "0.6.61",
   "description": "DataOps-backed knowledge base for DeepSeek Harness: a left-sidebar destination, Settings configuration, and index tooling over a mounted NAS view.",
   "type": "module",
   "main": "./lib/index.js",
@@ -13,6 +13,10 @@
     "./client": {
       "types": "./lib/types/client/index.d.ts",
       "default": "./lib/client.js"
+    },
+    "./read-index": {
+      "types": "./lib/types/read-index.d.ts",
+      "default": "./lib/read-index.js"
     },
     "./package.json": "./package.json"
   },
@@ -36,6 +40,9 @@
   },
   "files": [
     "lib/index.js",
+    "lib/read-index.js",
+    "read-index.js",
+    "read-index.d.ts",
     "lib/client.js",
     "lib/client.js.map",
     "lib/types/**/*.d.ts",

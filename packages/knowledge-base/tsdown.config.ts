@@ -184,6 +184,23 @@ const node: UserConfig = {
   clean: false,
 }
 
+/**
+ * The external read-only chain builds as its own single-entry bundle: a shared
+ * chunk with the Host entry would drag the graph-store dependency into backend
+ * consumers that only ever read the index.
+ */
+const readIndex: UserConfig = {
+  entry: { 'read-index': 'src/read-index.ts' },
+  outDir: 'lib',
+  format: ['esm'],
+  platform: 'node',
+  target: 'es2024',
+  fixedExtension: false,
+  dts: false,
+  clean: false,
+  outputOptions: { codeSplitting: false },
+}
+
 const client: UserConfig = {
   entry: { client: 'src/client/index.ts' },
   outDir: 'lib',
@@ -223,4 +240,4 @@ const client: UserConfig = {
   },
 }
 
-export default [node, client] satisfies UserConfig[]
+export default [node, readIndex, client] satisfies UserConfig[]
