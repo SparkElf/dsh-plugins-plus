@@ -27,6 +27,17 @@ const EXTERNAL_PATTERNS: Array<{ label: string; pattern: RegExp }> = [
 ]
 
 /**
+ * 托管外部 BI 的 meta 开关：`artifact-app-hosted` content="true" 表示正文是
+ * 纯全幅 iframe 嵌入外部系统原生 UI，宿主不得注入任何壳（主题/SDK/顶栏/卡片）。
+ */
+const HOSTED_META_PATTERN = /<meta(?=[^>]*\bname\s*=\s*["']artifact-app-hosted["'])(?=[^>]*\bcontent\s*=\s*["']true["'])[^>]*>/iu
+
+/** Whether one cockpit document declares itself a hosted external-BI pure embed. */
+export function isHostedCockpit(html: string): boolean {
+  return HOSTED_META_PATTERN.test(html)
+}
+
+/**
  * Validate one cockpit HTML document against the template contract.
  * @param html - document bytes as text.
  * @param maxBytes - configured size ceiling.
@@ -39,9 +50,12 @@ export function assertCockpitHtml(html: string, maxBytes: number): void {
     throw new Error('HTML 超过 ' + String(maxBytes) + ' 字节上限（当前 ' + String(bytes) + ' 字节）')
   }
   const missing: string[] = []
-  if (!/window\.artifactApp/u.test(html) && !/\bartifactApp\s*\./u.test(html)) missing.push('缺少 window.artifactApp')
-  if (!/artifactApp\.ready\s*\(/u.test(html)) missing.push('缺少 artifactApp.ready()')
-  if (!/data-slot\s*=\s*["']charts["']/iu.test(html)) missing.push('缺少 data-slot="charts"')
+  // 托管纯嵌入正文没有 SDK 契约标记：只校验体积与外链资源，忠实透传外部 UI。
+  if (!isHostedCockpit(html)) {
+    if (!/window\.artifactApp/u.test(html) && !/\bartifactApp\s*\./u.test(html)) missing.push('缺少 window.artifactApp')
+    if (!/artifactApp\.ready\s*\(/u.test(html)) missing.push('缺少 artifactApp.ready()')
+    if (!/data-slot\s*=\s*["']charts["']/iu.test(html)) missing.push('缺少 data-slot="charts"')
+  }
   for (const rule of EXTERNAL_PATTERNS) {
     if (rule.pattern.test(html)) missing.push('禁止' + rule.label)
   }

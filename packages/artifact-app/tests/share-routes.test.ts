@@ -19,6 +19,13 @@ const PORTAL = 'http://portal.test:9999'
 const VALID_HTML = '<!doctype html><html><head><meta name="artifact-app" content="cockpit"></head><body>'
   + '<div data-slot="charts"></div><script>window.artifactApp={ready:function(){}};artifactApp.ready();</script></body></html>'
 
+/** 托管外部 BI 纯嵌入正文：无 SDK 标记，只有全幅 iframe 与 hosted meta。 */
+const HOSTED_HTML = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+  + '<meta name="artifact-app" content="cockpit"><meta name="artifact-app-hosted" content="true">'
+  + '<meta name="artifact-app-ai-copilot" content="false"><title>一体化管理平台</title>'
+  + '<style>html,body{margin:0;padding:0;height:100%;overflow:hidden}iframe{display:block;width:100%;height:100%;border:0}</style>'
+  + '</head><body><iframe src="/bi-proxy/" allow="fullscreen" title="一体化管理平台"></iframe></body></html>'
+
 /** One recorded upstream call. */
 interface UpstreamCall { url: string; method: string; authorization: string | undefined; body: string | undefined }
 
@@ -29,6 +36,7 @@ interface UpstreamState {
   workspaceExpired: boolean
   appStatus: string
   appDeleted: boolean
+  hosted: boolean
 }
 
 let upstream: UpstreamState
@@ -90,7 +98,10 @@ const installUpstream = (): void => {
       return reply(200, appRow())
     }
     if (path === '/api/artifact-apps/app-1/html?version=3') {
-      return reply(200, { id: 'app-1', version: 3, html: VALID_HTML, templateId: null })
+      return reply(200, { id: 'app-1', version: 3, html: upstream.hosted ? HOSTED_HTML : VALID_HTML, templateId: null })
+    }
+    if (path === '/api/artifact-apps/app-1/html') {
+      return reply(200, { id: 'app-1', version: 3, html: upstream.hosted ? HOSTED_HTML : VALID_HTML, templateId: null })
     }
     if (/^\/api\/artifact-apps\/app-1\/(query|call-api)$/u.test(path)) return reply(200, { ok: true })
     if (path === '/api/artifact-assets/resolve') return reply(200, { urls: {} })
@@ -191,7 +202,7 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'artifact-share-routes-'))
   previousDshHome = process.env.DSH_HOME
   process.env.DSH_HOME = directory
-  upstream = { callerGrant: 'none', workspaceCanManage: true, workspaceExpired: false, appStatus: 'PUBLISHED', appDeleted: false }
+  upstream = { callerGrant: 'none', workspaceCanManage: true, workspaceExpired: false, appStatus: 'PUBLISHED', appDeleted: false, hosted: false }
   installUpstream()
   const fake = fakeContext()
   apply(fake.ctx as never, CONFIG)
@@ -436,5 +447,57 @@ describe('existing surfaces stay intact', () => {
     expect(record.status).toBe(200)
     const payload = JSON.parse(record.body) as { items: Array<{ id: string; canManage: boolean }> }
     expect(payload.items[0]).toMatchObject({ id: 'app-1', canManage: true })
+  })
+})
+
+describe('hosted external BI fidelity (托管无壳 / 非托管壳保留)', () => {
+  it('hosted entry is a pure full-viewport iframe: no brand bar, no badge, no copilot, no scripts', async () => {
+    upstream.hosted = true
+    const created = await createShare()
+    const record = await entry(created.token, 'Bearer caller-jwt')
+    expect(record.status).toBe(200)
+    expect(record.body).toContain('<iframe id="cockpit-frame" src="' + created.token + '/render"')
+    expect(record.body).toContain('sandbox="allow-scripts allow-same-origin allow-forms"')
+    // 壳私货一律不得出现：品牌顶栏、只读分享 badge、copilot 挂载、任何脚本。
+    expect(record.body).not.toContain('只读分享')
+    expect(record.body).not.toContain('class="bar"')
+    expect(record.body).not.toContain('copilot.js')
+    expect(record.body).not.toContain('__dshCockpitCopilot')
+    expect(record.body).not.toContain('<script')
+    // 凭据不进托管入口页。
+    expect(record.body).not.toContain('ws-jwt')
+    expect(record.body).not.toContain('caller-jwt')
+    expect(record.body).not.toContain(created.token + '"')
+  })
+
+  it('hosted render passes the published bytes through untouched: no theme reset, no SDK/ECharts injection', async () => {
+    upstream.hosted = true
+    const created = await createShare()
+    const record = await invoke(SHARE_VIEW_PATH, { url: SHARE_VIEW_PATH + '/' + created.token + '/render' })
+    expect(record.status).toBe(200)
+    expect(record.body).toBe(HOSTED_HTML)
+    expect(record.body).not.toContain('dsh-artifact-app-theme')
+    expect(record.body).not.toContain('/* runtime */')
+    expect(record.headers['content-security-policy']).toContain("frame-src 'self'")
+    expect(record.headers['content-security-policy']).toContain('sandbox allow-scripts allow-same-origin allow-forms')
+  })
+
+  it('hosted in-app render route also passes through untouched', async () => {
+    upstream.hosted = true
+    const record = await invoke('/dsh-artifact-app/render', { url: '/dsh-artifact-app/render/app-1' })
+    expect(record.status).toBe(200)
+    expect(record.body).toBe(HOSTED_HTML)
+  })
+
+  it('non-hosted cockpit keeps the share shell and runtime injection (regression)', async () => {
+    const created = await createShare()
+    const record = await entry(created.token, 'Bearer caller-jwt')
+    expect(record.status).toBe(200)
+    expect(record.body).toContain('只读分享')
+    expect(record.body).toContain('class="bar"')
+    expect(record.body).toContain('copilot.js')
+    const render = await invoke(SHARE_VIEW_PATH, { url: SHARE_VIEW_PATH + '/' + created.token + '/render' })
+    expect(render.body).toContain('dsh-artifact-app-theme')
+    expect(render.body).toContain('/* runtime */')
   })
 })
