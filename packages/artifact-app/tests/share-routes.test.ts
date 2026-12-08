@@ -292,6 +292,8 @@ describe('share viewer sign-in paths', () => {
     // iframe src 是相对路径：viewer 文档目录是 .../share/，相对 src 让 iframe 继承
     // 门户 per-tab 挂载前缀（/dsh/t/<token>/），根绝对路径会丢失路由令牌。
     expect(record.body).toContain('src="' + created.token + '/render"')
+    // 正文内嵌的 BI 登录表单要能提交：sandbox 传播到嵌套 iframe，必须带 allow-forms。
+    expect(record.body).toContain('sandbox="allow-scripts allow-same-origin allow-forms"')
     // The temporary viewer's iframe holds the share token placeholder, never the issuer JWT.
     expect(record.body).toContain('"token":"' + created.token + '"')
     expect(record.body).not.toContain('ws-jwt')
@@ -362,6 +364,7 @@ describe('share render and read-only gateway', () => {
     expect(record.headers['content-security-policy']).toContain("connect-src 'self'")
     // 同源子 iframe（/bi-proxy/ 大屏代理）必须放行；缺失会回落 default-src 'none' 拦死主展示区。
     expect(record.headers['content-security-policy']).toContain("frame-src 'self'")
+    expect(record.headers['content-security-policy']).toContain('sandbox allow-scripts allow-same-origin allow-forms')
     // The published version is pinned and fetched with the workspace credential.
     const htmlCall = calls.find((call) => call.url.includes('/html'))
     expect(htmlCall?.url).toBe(BASE + '/api/artifact-apps/app-1/html?version=3')
