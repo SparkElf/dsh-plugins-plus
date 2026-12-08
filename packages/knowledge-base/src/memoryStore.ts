@@ -94,6 +94,8 @@ export const MEMORY_PITFALL_FILE = '踩坑.md'
 export const MEMORY_FACT_FILE = '事实.md'
 /** Append-only tombstone/audit document for user-forgotten entries. */
 export const MEMORY_FORGET_FILE = '遗忘记录.md'
+/** 原子写失败且 meta 回滚也失败时的残留状态审计（纯文件，不依赖 SQLite）。 */
+const MEMORY_WRITE_AUDIT_FILE = '记忆写入审计.md'
 /** Marker that starts one tombstone record. */
 export const MEMORY_FORGET_MARKER = '<!-- memory:forget -->'
 
@@ -794,10 +796,55 @@ export class MemoryStore {
     if (this.meta === undefined) {
       await writeFileAtomic(this.absolute(relPath), renderPerEntryFile(entry, sources))
     } else {
-      await writeFileAtomic(this.absolute(relPath), renderCleanPerEntryFile(entry, sources))
-      await this.meta.putEntry(entry, relPath)
+      await this.writePerEntryAtomic(type, entry, relPath, renderCleanPerEntryFile(entry, sources))
     }
     return relPath
+  }
+
+  /**
+   * seam 模式的原子写：SQLite 权威先写，文件后写，失败补偿。
+   * - putEntry 失败：文件零副作用，不留孤儿（旧「文件先写」顺序在此留永久孤儿）。
+   * - 文件写失败：meta 回滚到写前快照——有旧行还原旧行，无旧行删新行。
+   * - 回滚也失败：留审计记录（含完整 entry_json，可无损恢复）；恢复遍保留为兜底。
+   */
+  private async writePerEntryAtomic(type: PerEntryMemoryType, entry: AnyMemoryEntry, relPath: string, text: string): Promise<void> {
+    const meta = this.meta!
+    const previous = await meta.getEntry(entry.id)
+    await meta.putEntry(entry, relPath)
+    try {
+      await writeFileAtomic(this.absolute(relPath), text)
+    } catch (error) {
+      try {
+        if (previous === undefined) await meta.removeEntry(entry.id)
+        else await meta.putEntry(previous, await this.metaRollbackPath(type, entry.id, relPath))
+      } catch (rollbackError) {
+        await this.auditWriteFailure(entry, relPath, error, rollbackError)
+      }
+      throw error
+    }
+  }
+
+  /** 回滚旧行的路径：目标文件仍在即原路径；lesson 迁移前旧文件在 pitfall/ 则还原到旧路径。 */
+  private async metaRollbackPath(type: PerEntryMemoryType, id: string, relPath: string): Promise<string> {
+    if (type === 'lesson' && !(await this.pathExists(relPath))) {
+      const legacy = `pitfall/${id}.md`
+      if (await this.pathExists(legacy)) return legacy
+    }
+    return relPath
+  }
+
+  /** 双失败（文件写 + meta 回滚都失败）的审计：纯文件 best-effort，entry_json 供无损恢复。 */
+  private async auditWriteFailure(entry: AnyMemoryEntry, relPath: string, writeError: unknown, rollbackError: unknown): Promise<void> {
+    try {
+      const message = (error: unknown): string => error instanceof Error ? error.message : String(error)
+      const record = `## ${this.now()} ${entry.id}\n- path: ${relPath}\n- writeError: ${message(writeError)}\n- rollbackError: ${message(rollbackError)}\n- entry_json: ${JSON.stringify(entry)}\n`
+      const absolute = this.absolute(MEMORY_WRITE_AUDIT_FILE)
+      const existing = await readFile(absolute, 'utf8').catch(() => '')
+      const header = '# 记忆写入审计\n\n> 原子写失败且 meta 回滚也失败的残留状态；entry_json 可无损恢复，恢复遍仍兜底文件孤儿。\n\n'
+      await writeFileAtomic(absolute, existing === '' ? `${header}${record}` : `${existing.replace(/\n+$/u, '')}\n\n${record}`)
+    } catch {
+      // 审计本身 best-effort：绝不掩盖原始写入错误。
+    }
   }
 
   /** Sources 投影选项：store locale + 被替代条目的可读标题（权威可解析时）。 */
@@ -847,8 +894,8 @@ export class MemoryStore {
     const updated = { ...entry, status: 'superseded' as const, supersededBy: newId, updatedAt: this.now() }
     const sources = await this.sourcesOptionsFor(updated)
     const text = this.meta === undefined ? renderPerEntryFile(updated, sources) : renderCleanPerEntryFile(updated, sources)
-    await writeFileAtomic(this.absolute(relPath), text)
-    if (this.meta !== undefined) await this.meta.putEntry(updated, relPath)
+    if (this.meta === undefined) await writeFileAtomic(this.absolute(relPath), text)
+    else await this.writePerEntryAtomic(old.type, updated, relPath, text)
   }
 
   /** 显式 supersedes：新条目点名的旧条目若仍是 active 的 per-entry 条目，置 superseded。 */
