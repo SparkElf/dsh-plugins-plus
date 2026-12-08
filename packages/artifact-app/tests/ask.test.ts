@@ -335,3 +335,36 @@ describe('AskHttpError', () => {
     expect(error.message).toBe('越源拒绝')
   })
 })
+
+describe('runAsk schema injection for time/dimension follow-ups', () => {
+  it('injects the resource schema into the SQL-modification prompt (grand-total seed + 环比 follow-up)', async () => {
+    const grandTotalSql = 'SELECT COUNT(*) AS order_cnt, ROUND(SUM(order_amount_wan), 2) AS amount_wan FROM equipment_order'
+    const prov: AskProvenance = { kind: 'sql', resourceRef: 'urn:dataops:resource:6', sql: grandTotalSql, aggKey: 'order_amount_wan_sum', label: '订单总额' }
+    const html = htmlWith(JSON.stringify(prov))
+    // resource.metadata returns columns including order_date (absent from the grand-total seed);
+    // data.query returns the truth table. Before the fix the modify prompt carried no schema.
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      const op = (JSON.parse(init.body) as { operationRef: string }).operationRef
+      const body = op === 'resource.metadata'
+        ? JSON.stringify({ resources: [{ resourceRef: 'urn:dataops:resource:6', columns: [{ name: 'order_date', dataType: 'DATE' }, { name: 'order_amount_wan', dataType: 'DECIMAL' }, { name: 'on_time_flag', dataType: 'INT' }] }] })
+        : JSON.stringify({ status: 'completed', columns: ['ym', 'amount'], rows: [['2026-11', 100]], rowCount: 1 })
+      return { status: 200, ok: true, text: async () => body, headers: { get: () => 'application/json; charset=utf-8' } }
+    }))
+    const api = new ArtifactApi('http://dataops.test', { resolve: async () => 'ws-jwt' }, 5000)
+    const llm = scriptedLlm('SELECT YEAR(order_date)*100+MONTH(order_date) AS ym, ROUND(SUM(order_amount_wan),2) AS amount FROM equipment_order GROUP BY YEAR(order_date)*100+MONTH(order_date) ORDER BY ym LIMIT 200')
+    const { request, response, record } = fakeHttp()
+    await runAsk({ api, conversations: new AskConversations(), llm: () => llm, model: () => fakeModel, logger: { warn: () => undefined } }, {
+      request: request as never,
+      response: response as never,
+      html,
+      authorization: 'Bearer ws-jwt',
+      ask: { artifactId: 'app-1', provenance: prov, mode: 'ask', question: '上一周期金额环比变化多少？' },
+    })
+    expect(record.status).toBe(200)
+    const modifyPrompt = llm.prompts.find((prompt) => prompt.includes('只输出 JSON：{"sql"'))
+    expect(modifyPrompt).toBeDefined()
+    expect(modifyPrompt).toContain('表结构')
+    expect(modifyPrompt).toContain('order_date')
+    vi.unstubAllGlobals()
+  })
+})

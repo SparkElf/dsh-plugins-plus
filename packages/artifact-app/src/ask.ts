@@ -433,6 +433,40 @@ export interface AskRunDeps {
 }
 
 /**
+ * Fetch the declared resources' column schema for the SQL-modification prompt, so a
+ * time/dimension follow-up can reference columns the seed SQL does not select. Scoped to
+ * the same sources the ask is allowed to touch; fail-soft to an empty hint on any error.
+ * @param deps - service faces carrying the gateway client.
+ * @param artifactId - cockpit whose gateway authority is used.
+ * @param context - resolved ask context with the declared sources.
+ * @param authorization - caller authority forwarded to the gateway.
+ * @returns a `表结构：…\n` hint line, or '' when unavailable.
+ */
+async function fetchSchemaHint(deps: AskRunDeps, artifactId: string, context: AskContext, authorization: string): Promise<string> {
+  try {
+    const refs = [...new Set(context.sources.map((source) => source.resourceRef))]
+    if (refs.length === 0) return ''
+    const res = await deps.api.gateway(
+      '/api/artifact-apps/' + encodeURIComponent(artifactId) + '/query',
+      { method: 'POST', body: JSON.stringify({ operationRef: 'resource.metadata', args: { resourceRefs: refs, include: ['columns'] } }) },
+      authorization,
+    )
+    if (res.status !== 200) return ''
+    const payload = JSON.parse(res.body) as { resources?: Array<{ resourceRef?: unknown; columns?: unknown }> }
+    const parts: string[] = []
+    for (const resource of payload.resources ?? []) {
+      const columns = Array.isArray(resource.columns) ? resource.columns as Array<Record<string, unknown>> : []
+      const desc = columns
+        .map((column) => `${String(column.name ?? column.columnName ?? column.field ?? '')}:${String(column.dataType ?? column.type ?? '')}`)
+        .filter((entry) => !entry.startsWith(':'))
+        .join(', ')
+      if (desc !== '') parts.push(`${String(resource.resourceRef ?? '')} 列：${desc}`)
+    }
+    return parts.length === 0 ? '' : '表结构：' + parts.join('；') + '\n'
+  } catch { return '' }
+}
+
+/**
  * Run one validated ask against the fetched artifact HTML and stream AG-UI events.
  * Validation failures throw AskHttpError before any SSE byte; streaming failures emit RUN_ERROR.
  * @param deps - service faces and the ephemeral store.
@@ -498,9 +532,10 @@ export async function runAsk(deps: AskRunDeps, options: {
     }
 
     // ask: modify the seed SQL within the declared aliases, guard it, then execute for truth.
+    const schemaHint = await fetchSchemaHint(deps, ask.artifactId, context, authorization)
     const modifyText = await collectText(llm, route,
-      '你是驾驶舱问数助手。把用户问题翻译成对种子 SQL 的改参：只改维度、过滤、时间窗或聚合口径。硬约束：单条 SELECT（可 WITH）；FROM/JOIN 只能逐字使用给定 alias，不得访问其他表；结尾 LIMIT 不超过 200；口径类问题原样返回种子 SQL。只输出 JSON：{"sql":"..."}，不要解释。',
-      `${caliber}\n可用 alias：${context.aliases.join(', ')}\n用户问题：${ask.question}` + (historyText === '' ? '' : '\n最近问答：\n' + historyText),
+      '你是驾驶舱问数助手。把用户问题翻译成对种子 SQL 的改参：只改维度、过滤、时间窗或聚合口径，可用「表结构」列出的列（含种子 SQL 未选中的列，如时间列）。硬约束：单条 SELECT（可 WITH）；FROM/JOIN 只能逐字使用给定 alias，不得访问其他表；结尾 LIMIT 不超过 200；口径类问题原样返回种子 SQL。只输出 JSON：{"sql":"..."}，不要解释。',
+      `${caliber}\n可用 alias：${context.aliases.join(', ')}\n${schemaHint}用户问题：${ask.question}` + (historyText === '' ? '' : '\n最近问答：\n' + historyText),
       600, controller.signal, 0)
     const modified = parseModelJson<{ sql?: unknown }>(modifyText)
     if (modified === undefined || typeof modified.sql !== 'string') throw new Error('模型未返回有效 SQL')
