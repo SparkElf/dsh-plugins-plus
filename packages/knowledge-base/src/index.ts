@@ -8372,13 +8372,19 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
     content: Object.freeze([Object.freeze({ type: 'text', text })]),
     source: Object.freeze({ kind: 'user' }),
   })
-  // Group the guardian under the default workspace instead of leaving it
-  // ungrouped. The primary registered workspace is the deployment's default
-  // working area; attachSession admits a session only when its cwd equals the
-  // workspace path. Resolved lazily: at activation the workspace registry may
-  // not be committed yet, so it is read when the guardian is created/resumed.
+  // Group the guardian under the deployment's stable default workspace instead
+  // of leaving it ungrouped. attachSession admits a session only when its cwd
+  // equals the workspace path. The anchor follows the same stable chain the
+  // super session uses: the durable first-use default workspace, else the
+  // workspace registered at the launch directory, else the first non-room
+  // workspace, else the launch directory. `list()[0]` is deliberately not used:
+  // display order moves and newly created workspaces prepend, so the head
+  // drifts and would fork the guardian's identity. Resolved lazily: at
+  // activation the workspace registry may not be committed yet, so it is read
+  // when the guardian is created/resumed.
   const getGuardianWorkspaceRegistry = () => ctx.get('workspaceRegistry') as {
-    list(): Array<{ readonly id: string; readonly path: string }>
+    list(): Array<{ readonly id: string; readonly path: string; readonly title: string }>
+    readonly defaultWorkspace?: { readonly path: string } | undefined
     resolveByPath(path: string): Promise<{
       readonly id: string
       readonly path: string
@@ -8386,18 +8392,25 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
     } | undefined>
     pinSession(sessionId: string): Promise<void>
   } | undefined
-  const resolveGuardianCwd = (): string => getGuardianWorkspaceRegistry()?.list()[0]?.path ?? process.cwd()
-  const guardianPersistence = ctx.get('sessionPersistence') as {
-    open(id: string, access: 'read'): Promise<{
-      readonly header: { readonly cwd?: string }
-      close(): Promise<void>
-    }>
-  } | undefined
+  // Group-chat room workspaces are auxiliary sidebar-hidden groups; the guardian
+  // is never anchored in one. Mirrors the workspace browser's room recognition.
+  const isGuardianRoomWorkspace = (path: string, title: string): boolean =>
+    path.includes('/group-chat/rooms/') || title.startsWith('群聊·')
+  const resolveGuardianCwd = async (): Promise<string> => {
+    const launchDirectory = process.cwd()
+    const registry = getGuardianWorkspaceRegistry()
+    if (registry === undefined) return launchDirectory
+    const registeredLaunch = await registry.resolveByPath(launchDirectory).catch(() => undefined)
+    const stable = registry.defaultWorkspace?.path ?? registeredLaunch?.path
+    if (stable !== undefined) return stable
+    return registry.list().find(workspace => !isGuardianRoomWorkspace(workspace.path, workspace.title))?.path
+      ?? launchDirectory
+  }
   const attachGuardianToWorkspace = async (agent: GuardianRuntimeAgent): Promise<void> => {
     const registry = getGuardianWorkspaceRegistry()
     if (registry === undefined) return
     const sessionId = agent.session?.id ?? agent.id
-    const cwd = resolveGuardianCwd()
+    const cwd = await resolveGuardianCwd()
     try {
       const workspace = await registry.resolveByPath(cwd)
       await workspace?.attachSession(sessionId)
@@ -8414,9 +8427,10 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
     composedPreset: () => guardianAgentPresets?.composedPreset(ctx),
     createAgent: async ({ sessionId, title, agentPreset }) => {
       if (guardianLoop === undefined) throw new Error('the DSH agent loop is not available')
+      const cwd = await resolveGuardianCwd()
       const handle = await guardianLoop.createAgent(ctx, {
         sessionId,
-        meta: { cwd: resolveGuardianCwd() },
+        meta: { cwd },
         // Join the host preset composition (standard) so the guardian mounts the
         // core tools, the same selection a spawned subagent inherits.
         ...(agentPreset === undefined ? {} : { agentPreset }),
@@ -8433,27 +8447,11 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
     },
     resumeAgent: async ({ sessionId, agentPreset }) => {
       if (guardianLoop === undefined) throw new Error('the DSH agent loop is not available')
-      // A guardian persisted with a different cwd (created before workspace
-      // grouping) cannot attach to the default workspace. Reject the resume so
-      // the resolver recreates it with the workspace cwd; durable memory lives
-      // in files, so the fresh guardian re-reads it.
-      if (guardianPersistence !== undefined) {
-        let persistedCwd: string | undefined
-        try {
-          const handle = await guardianPersistence.open(sessionId, 'read')
-          try {
-            persistedCwd = handle.header.cwd
-          } finally {
-            await handle.close()
-          }
-        } catch {
-          persistedCwd = undefined // unreadable or missing: let resume decide
-        }
-        const targetCwd = resolveGuardianCwd()
-        if (persistedCwd !== undefined && persistedCwd !== targetCwd) {
-          throw new Error(`guardian ${sessionId} cwd ${persistedCwd} differs from workspace ${targetCwd}; recreating`)
-        }
-      }
+      // The guardian's durable identity is its sessionId, not its cwd. Resume by
+      // id regardless of the persisted cwd: cwd is grouping-only and
+      // attachGuardianToWorkspace re-homes it best-effort. Rejecting a resume on
+      // a cwd-anchor mismatch would fork the guardian into a new session and
+      // overwrite the binding, so it is never done here.
       const handle = await guardianLoop.resume(ctx, {
         resumeSessionId: sessionId,
         ...(agentPreset === undefined ? {} : { agentPreset }),
