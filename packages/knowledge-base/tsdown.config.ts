@@ -185,6 +185,36 @@ const node: UserConfig = {
 }
 
 /**
+ * The external read-only chain is pure Node: every runtime import in the
+ * `read-index` bundle must be a `node:` builtin. A dependency edge here drags
+ * `@relate/relate`'s native FFI load into backend consumers that only read the
+ * index, crashing them at import time on hosts whose glibc cannot run the
+ * native library. Refuse the offending edge at build time.
+ *
+ * The check reads the rendered chunk, not `resolveId`: tsdown externalizes
+ * declared dependencies before any resolve hook sees them, so only the final
+ * code proves what the bundle actually imports. Throwing here fails the build
+ * before the chunk is written.
+ */
+function readIndexPurityGate(): BuildPlugin {
+  const importRe = /(?:^|\n)\s*import\s+(?:[^'"]*?\sfrom\s+)?['"]([^'"]+)['"]/g
+  const dynamicImportRe = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g
+  return {
+    name: 'dsh-kb-read-index-purity',
+    renderChunk(code: string) {
+      for (const re of [importRe, dynamicImportRe]) {
+        for (const m of code.matchAll(re)) {
+          if (!NODE_BUILTINS.has(m[1])) {
+            throw new Error('read-index bundle cannot include non-Node dependency ' + m[1])
+          }
+        }
+      }
+      return null
+    },
+  }
+}
+
+/**
  * The external read-only chain builds as its own single-entry bundle: a shared
  * chunk with the Host entry would drag the graph-store dependency into backend
  * consumers that only ever read the index.
@@ -198,6 +228,7 @@ const readIndex: UserConfig = {
   fixedExtension: false,
   dts: false,
   clean: false,
+  plugins: [readIndexPurityGate()],
   outputOptions: { codeSplitting: false },
 }
 

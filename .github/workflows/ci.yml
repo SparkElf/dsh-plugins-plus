@@ -49,6 +49,15 @@ jobs:
       - name: Build publishable artifacts
         run: pnpm run build
 
+      # The read-index bundle is the external knowledge MCP's runtime surface on
+      # hosts that cannot load native FFI libraries; its import closure must stay
+      # Node builtins only. The root build does not cover knowledge-base, so build
+      # it here and judge the artifact with the required-artifact gate.
+      - name: Read-index artifact purity gate
+        run: |
+          pnpm --filter @sparkelf/dsh-knowledge-base run build
+          DSH_READ_INDEX_ARTIFACT_REQUIRED=1 pnpm exec vitest run packages/knowledge-base/tests/read-index-purity.spec.ts
+
   workbench-packages:
     name: Workbench typecheck, build, and pack (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}

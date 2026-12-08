@@ -38,8 +38,7 @@ import {
 import { cosineSimilarity, ensureVectorSchema, unpackVector, vectorCandidates } from './vectorIndex.ts'
 import { MEMORY_ENTRY_MARKER, normalizeMemoryType, parseMemoryEntries, type AnyMemoryEntry } from './memoryTypes.ts'
 import { memoryEntrySearchText, memoryEntrySummary, memoryEntryTitle } from './memoryDisplay.ts'
-import { PERSONAL_MEMORY_FOLDER } from './memoryGraphWriter.ts'
-import { MEMORY_FACT_FILE, MEMORY_PITFALL_FILE, MEMORY_PREFERENCE_FILE, MEMORY_SOURCES_MARKER } from './memoryStore.ts'
+import { MEMORY_FACT_FILE, MEMORY_PITFALL_FILE, MEMORY_PREFERENCE_FILE, MEMORY_SOURCES_MARKER, PERSONAL_MEMORY_FOLDER } from './memoryStore.ts'
 
 /** Prefix used for the sidecar directory when no explicit index dir is configured. */
 export const DEFAULT_INDEX_DIR = '/nas/kb/index'
