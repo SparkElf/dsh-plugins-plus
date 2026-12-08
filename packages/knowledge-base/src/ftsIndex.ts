@@ -3514,3 +3514,8 @@ export async function saveDocumentOutline(options: {
     }
   }))
 }
+
+/** The stable citation token shared by search, chunk and resolve responses. */
+export const citationTokenForChunk = (docId: number, chunkKey: string | undefined, chunkId: number): string => (
+  `kb://doc/${String(docId)}/chunk/${String(chunkKey === undefined || chunkKey === '' ? chunkId : chunkKey)}`
+)
