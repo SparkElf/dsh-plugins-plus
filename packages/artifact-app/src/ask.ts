@@ -366,10 +366,28 @@ function parseModelJson<T>(text: string): T | undefined {
 }
 
 /** Read a question list from a model response, bounded to 3 non-empty strings. */
+/**
+ * Salvage a single SELECT/WITH statement when the model answers in prose or a code fence
+ * instead of the requested JSON. The SQL guard still validates aliases/shape afterwards.
+ * @param text - raw model response.
+ * @returns the extracted statement, or undefined when none is present.
+ */
+function extractSqlFromProse(text: string): string | undefined {
+  const fence = /```(?:sql)?\s*([\s\S]*?)```/iu.exec(text)
+  const candidate = fence !== null ? fence[1]! : text
+  const start = /\b(?:SELECT|WITH)\b/iu.exec(candidate)
+  if (start === null) return undefined
+  const sql = candidate.slice(start.index).split(';')[0]!.trim()
+  return sql === '' ? undefined : sql
+}
+
 function readQuestions(text: string): string[] {
   const parsed = parseModelJson<unknown>(text)
   const list = Array.isArray(parsed) ? parsed : []
-  return list.flatMap((item) => typeof item === 'string' && item.trim() !== '' ? [item.trim().slice(0, 120)] : []).slice(0, 3)
+  const fromJson = list.flatMap((item) => typeof item === 'string' && item.trim() !== '' ? [item.trim().slice(0, 120)] : []).slice(0, 3)
+  if (fromJson.length > 0) return fromJson
+  const lines = text.split(/\n+/u).map((line) => line.replace(/^[\s\d.\-、)）]+/u, '').trim()).filter((line) => /[？?]$/u.test(line) && line.length <= 60)
+  return [...new Set(lines)].slice(0, 3)
 }
 
 /** Truth rows capped for the popover table and the explanation prompt. */
@@ -541,13 +559,15 @@ export async function runAsk(deps: AskRunDeps, options: {
     const modifyUser = `${caliber}\n可用 alias：${context.aliases.join(', ')}\n${schemaHint}用户问题：${ask.question}` + (historyText === '' ? '' : '\n最近问答：\n' + historyText)
     let modifyText = await collectText(llm, route, modifySystem, modifyUser, 600, controller.signal, 0)
     let modified = parseModelJson<{ sql?: unknown }>(modifyText)
-    if (modified === undefined || typeof modified.sql !== 'string') {
+    let modifySql = typeof modified?.sql === 'string' ? modified.sql : extractSqlFromProse(modifyText)
+    if (modifySql === undefined) {
       options.audit?.(`modify json retry raw=${modifyText.slice(0, 160)}`)
-      modifyText = await collectText(llm, route, modifySystem + '\n上次输出不是合法 JSON。务必只输出 {"sql":"..."} 单个 JSON 对象，不要任何其他文字。', modifyUser, 600, controller.signal, 0)
+      modifyText = await collectText(llm, route, modifySystem + '\n上次输出不是合法 JSON。务必只输出 {"sql":"..."} 单个 JSON 对象，不要任何其他文字。', modifyUser, 600, controller.signal, 0.3)
       modified = parseModelJson<{ sql?: unknown }>(modifyText)
+      modifySql = typeof modified?.sql === 'string' ? modified.sql : extractSqlFromProse(modifyText)
     }
-    if (modified === undefined || typeof modified.sql !== 'string') throw new Error('模型未返回有效 SQL')
-    const guarded = guardAskSql(modified.sql, context.aliases)
+    if (modifySql === undefined) throw new Error('模型未返回有效 SQL')
+    const guarded = guardAskSql(modifySql, context.aliases)
     if (!guarded.ok) throw new Error(guarded.reason)
 
     const toolCallId = randomUUID()

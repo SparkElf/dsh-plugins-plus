@@ -428,3 +428,48 @@ describe('runAsk JSON-contract retry on prose response', () => {
     vi.unstubAllGlobals()
   })
 })
+describe('runAsk prose salvage (model answers non-JSON)', () => {
+  const proseLlm = (modifyText: string, suggestText: string): AskLlmFace => ({
+    async *stream(options) {
+      const system = options.system ?? ''
+      const text = system.includes('只输出一个 JSON 对象') ? modifyText : system.includes('只输出一个 JSON 字符串数组') ? suggestText : '答案为 100。'
+      yield { type: 'block-start', index: 0 }
+      for (const piece of text.match(/.{1,7}/gu) ?? []) yield { type: 'text-delta', index: 0, text: piece }
+      yield { type: 'finish', index: 0 }
+    },
+  })
+  const apiOk = () => {
+    const api = new ArtifactApi('http://dataops.test', { resolve: async () => 'ws-jwt' }, 5000)
+    vi.stubGlobal('fetch', vi.fn(async () => ({ status: 200, ok: true, text: async () => JSON.stringify({ status: 'completed', columns: ['month', 'amount'], rows: [['2026-11', 100]], rowCount: 1 }), headers: { get: () => 'application/json; charset=utf-8' } })))
+    return api
+  }
+
+  it('salvages SQL from a prose code fence when JSON is absent', async () => {
+    const api = apiOk()
+    const llm = proseLlm("好的，我来改参。\n```sql\nSELECT month, SUM(amount) AS amount FROM sales WHERE month = '2026-11' GROUP BY month LIMIT 10\n```\n以上为查询。", '["环比？"]')
+    const { request, response, record } = fakeHttp()
+    await runAsk({ api, conversations: new AskConversations(), llm: () => llm, model: () => fakeModel, logger: { warn: () => undefined } }, {
+      request: request as never, response: response as never, html: HTML, authorization: 'Bearer ws-jwt',
+      ask: { artifactId: 'app-1', provenance: PROVENANCE, mode: 'ask', question: '11 月销售额多少？' },
+    })
+    expect(record.status).toBe(200)
+    expect(record.body).toContain('truth-table')
+    expect(record.body).not.toContain('RUN_ERROR')
+    vi.unstubAllGlobals()
+  })
+
+  it('salvages suggestion questions from prose lines when JSON is absent', async () => {
+    const api = apiOk()
+    const llm = proseLlm('{"sql":"SELECT 1"}', '推荐问题：\n1. 环比上一周期变化多少？\n2. 统计口径是什么？\n3. 按区域下钻构成如何？')
+    const { request, response, record } = fakeHttp()
+    await runAsk({ api, conversations: new AskConversations(), llm: () => llm, model: () => fakeModel, logger: { warn: () => undefined } }, {
+      request: request as never, response: response as never, html: HTML, authorization: 'Bearer ws-jwt',
+      ask: { artifactId: 'app-1', provenance: PROVENANCE, mode: 'suggest', question: '' },
+    })
+    expect(record.status).toBe(200)
+    expect(record.body).toContain('suggestions')
+    expect(record.body).toContain('环比上一周期变化多少？')
+    expect(record.body).not.toContain('RUN_ERROR')
+    vi.unstubAllGlobals()
+  })
+})
