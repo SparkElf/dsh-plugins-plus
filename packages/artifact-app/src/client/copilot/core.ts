@@ -47,6 +47,8 @@ const BLOCK_SELECTOR = '[data-provenance],[data-query-key],[data-pivot]'
 const META_SELECTOR = 'meta[name="artifact-app-ai-copilot"]'
 const POPOVER_WIDTH = 320
 const LONG_PRESS_MS = 500
+/** Window after a long-press touchend during which compatibility pointerdown is ignored. */
+const LONG_PRESS_COMPAT_SUPPRESS_MS = 500
 const HIDE_DELAY_MS = 250
 
 /** Preset question chips generated from the block's caliber (口径/环比/下钻 top3). */
@@ -239,6 +241,8 @@ export function mountCockpitCopilot(options: CopilotMountOptions): () => void {
   let hideTimer: number | undefined
   let pressTimer: number | undefined
   let pressStart: { x: number; y: number } | null = null
+  let longPressOpened = false
+  let suppressPointerUntil = 0
   let disposed = false
   let docCleanups: Array<() => void> = []
   let webMcpRegistered = false
@@ -440,6 +444,7 @@ export function mountCockpitCopilot(options: CopilotMountOptions): () => void {
     const context = resolveBlockContext(block, readRegistry(frame))
     if (context === undefined || popover === null) return
     abortRun()
+    longPressOpened = false
     currentBlock = block
     currentContext = context
     open = true
@@ -545,7 +550,12 @@ export function mountCockpitCopilot(options: CopilotMountOptions): () => void {
       if (related !== null && (block.contains(related) || indicator?.contains(related) === true)) return
       scheduleHide()
     }
-    const onPointerDown = (): void => { closePopover() }
+    const onPointerDown = (): void => {
+      // A long-press opens the popover while the finger is down; the browser then emits a
+      // compatibility pointerdown on release. Ignore it so the popover stays open.
+      if (Date.now() < suppressPointerUntil) return
+      closePopover()
+    }
     const onKeyDown = (event: Event): void => { if ((event as KeyboardEvent).key === 'Escape') closePopover() }
     const onScroll = (): void => { if (open) positionPopover(); positionIndicator() }
     const onTouchStart = (event: Event): void => {
@@ -555,7 +565,7 @@ export function mountCockpitCopilot(options: CopilotMountOptions): () => void {
       const point = touch.touches[0]!
       pressStart = { x: point.clientX, y: point.clientY }
       if (pressTimer !== undefined) window.clearTimeout(pressTimer)
-      pressTimer = window.setTimeout(() => { pressTimer = undefined; openPopover(block) }, LONG_PRESS_MS)
+      pressTimer = window.setTimeout(() => { pressTimer = undefined; openPopover(block); longPressOpened = true }, LONG_PRESS_MS)
     }
     const onTouchMove = (event: Event): void => {
       if (pressTimer === undefined || pressStart === null) return
@@ -568,6 +578,7 @@ export function mountCockpitCopilot(options: CopilotMountOptions): () => void {
     }
     const onTouchEnd = (): void => {
       if (pressTimer !== undefined) { window.clearTimeout(pressTimer); pressTimer = undefined }
+      if (longPressOpened) { suppressPointerUntil = Date.now() + LONG_PRESS_COMPAT_SUPPRESS_MS; longPressOpened = false }
     }
     doc.addEventListener('mouseover', onOver)
     doc.addEventListener('mouseout', onOut)
