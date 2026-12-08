@@ -86,7 +86,9 @@ export function cockpitCsp(origin: string): string {
     // 允许同源：驾驶舱要带会话 Cookie 调宿主的网关（/dsh-artifact-app/gateway/…）。
     // 只给 allow-scripts 会让文档变成不透明源——contentDocument 读不到、Cookie 不发，
     // 表现就是「HTML 明明 200 了，iframe 里一片空白」。
-    'sandbox allow-scripts allow-same-origin',
+    // allow-forms 与 entry shell 的 iframe sandbox 同合同：正文内嵌的登录表单
+    // （同源代理 BI 登录门）需要提交；CSP sandbox 同样传播到嵌套 iframe。
+    'sandbox allow-scripts allow-same-origin allow-forms',
     "default-src 'none'",
     // 驾驶舱正文允许嵌入同源子 iframe（如门户 /bi-proxy/ 同源代理的外部大屏）。
     // 不写 frame-src 会回落到 default-src 'none'，子 iframe 一律被浏览器拦死，

@@ -425,7 +425,10 @@ export function registerShareRoutes(deps: ShareRouteDeps): void {
       + '.badge{flex:none;font-size:10px;padding:2px 8px;border-radius:999px;background:rgba(122,170,255,.16);color:#7aaaff}'
       + 'iframe{flex:1;min-height:0;width:100%;border:0;display:block;background:#060a14}</style></head>'
       + '<body><header class="bar"><span class="name">' + escapeHtml(app.name) + '</span><span class="badge">只读分享</span></header>'
-      + '<iframe id="cockpit-frame" src="' + escapeHtml(renderPath) + '" sandbox="allow-scripts allow-same-origin" allow="fullscreen" title="驾驶舱"></iframe>'
+      // allow-forms：驾驶舱正文可内嵌带登录表单的同源代理页（/bi-proxy/ BI 登录门）；
+      // sandbox 标志会传播到嵌套 iframe，缺 allow-forms 时表单提交被浏览器拦死，
+      // 表现为「登录按钮点不动」（onsubmit 先禁用按钮，提交又被拦）。
+      + '<iframe id="cockpit-frame" src="' + escapeHtml(renderPath) + '" sandbox="allow-scripts allow-same-origin allow-forms" allow="fullscreen" title="驾驶舱"></iframe>'
       + '<script src="../copilot.js"></script>'
       + '<script>(function(){var frame=document.getElementById("cockpit-frame");var config=' + shellConfig + ';var ack=false;'
       + 'var renderSrc=frame.getAttribute("src");'
