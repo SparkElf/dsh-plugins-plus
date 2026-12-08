@@ -109,7 +109,7 @@ import {
 import { applySummaryWriteback, summarySnapshotPathFor } from './summaryWriteback.ts'
 import { createMemoryTools, createMemoryContextAlias, type MemoryToolHost } from './memoryTools.ts'
 import { ensurePersonalMemoryGraph } from './memoryGraphBootstrap.ts'
-import { MemoryStore } from './memoryStore.ts'
+import { MemoryStore, PERSONAL_MEMORY_FOLDER } from './memoryStore.ts'
 import { memoryEntryTitle, renderMemoryEntryBody, type MemorySourcesLocale } from './memoryDisplay.ts'
 import { SqliteMemoryMetaStore } from './memoryMetaStore.ts'
 import { MemorySettingsStore } from './memorySettings.ts'
@@ -119,7 +119,7 @@ import { alertGuardianOnStorageError } from './memoryHeal.ts'
 import { handleMemoryPromotionRoute } from './memoryPromotionRoutes.ts'
 import { promotionStorePath, SHARED_MEMORY_GRAPH_ID } from './memoryPromotion.ts'
 import { sharedMemoryScopeRoots } from './memoryShared.ts'
-import { MemoryGraphWriter, PERSONAL_MEMORY_FOLDER } from './memoryGraphWriter.ts'
+import { MemoryGraphWriter } from './memoryGraphWriter.ts'
 import {
   DEFAULT_GUARDIAN_TIMEOUT_MS,
   GUARDIAN_SESSION_TITLE,
@@ -8693,6 +8693,7 @@ export {
   MEMORY_PREFERENCE_FILE,
   MEMORY_PITFALL_FILE,
   MEMORY_FACT_FILE,
+  PERSONAL_MEMORY_FOLDER,
   renderAggregateView,
 } from './memoryStore.ts'
 export type {
@@ -8713,7 +8714,6 @@ export {
   MemoryGraphWriter,
   MemoryGraphWriterError,
   syncPersonalMemoryGraph,
-  PERSONAL_MEMORY_FOLDER,
   PERSONAL_MEMORY_GRAPH_ID,
 } from './memoryGraphWriter.ts'
 export type { MemoryGraphWriterOptions, PersonalMemoryGraphResult } from './memoryGraphWriter.ts'

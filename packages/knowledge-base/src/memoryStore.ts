@@ -81,6 +81,8 @@ import {
 export const MEMORY_LOG_DIR = '记忆日志'
 /** Directory holding one SOP draft per file. */
 export const MEMORY_SOP_DIR = 'SOP'
+/** Default memory tree folder inside a personal scope. */
+export const PERSONAL_MEMORY_FOLDER = '个人记忆图谱'
 
 /** 一次迁移备份的相对目录名；知识树按该前缀整体排除（viewMetadata）。 */
 export function migrateBackupRel(stamp: string): string {

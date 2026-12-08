@@ -59,14 +59,13 @@ import {
   MEMORY_PREFERENCE_FILE,
   MEMORY_SOP_DIR,
   MEMORY_ENTRY_DIRS,
+  PERSONAL_MEMORY_FOLDER,
 } from './memoryStore.ts'
 import { parseSimpleYaml, stringifySimpleYaml, writeFileAtomic, type YamlRecord } from './memoryBindings.ts'
 import { isSafeMemorySlug } from './memoryTypes.ts'
 import { clipMemoryLine, firstMemorySentence, looksTechnicalMemoryValue } from './memoryDisplay.ts'
 import { isTypeOnlySceneTitle } from './memoryScenes.ts'
 
-/** Default memory tree folder inside a personal scope. */
-export const PERSONAL_MEMORY_FOLDER = '个人记忆图谱'
 /** Default graph id, matching the design's `personal-memory/graph.rl`. */
 export const PERSONAL_MEMORY_GRAPH_ID = 'personal-memory'
 /** Derived scene views live under the memory root; they are graph documents, not memory entries. */
