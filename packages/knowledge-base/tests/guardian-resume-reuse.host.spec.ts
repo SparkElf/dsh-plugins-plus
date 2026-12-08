@@ -76,7 +76,12 @@ const boot = async (usersRoot, { live = false, resumeFails = false } = {}) => {
     effect(factory) { disposers.push(factory()) },
     inject() {},
     credentials: { async resolve() { return { value: 'token' } } },
-    webServer: { register(route) { return () => undefined } },
+    webServer: {
+      // `inject` waits for the listener, so the real service always answers an
+      // origin here; the stand-in mirrors that contract.
+      getOrigin: () => 'http://127.0.0.1:3080',
+      register(route) { return () => undefined },
+    },
     tools: { register(definition) { tools.push(definition); return () => undefined } },
     logger: { warn() {}, info() {} },
     agents: { get: id => liveAgents.get(id) },

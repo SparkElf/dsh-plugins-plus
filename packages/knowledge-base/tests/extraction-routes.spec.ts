@@ -81,6 +81,9 @@ function fakeHost(options: { fetchImpl: typeof fetch; mineruPort?: () => number 
       async resolve() { return { value: 'test-token', source: 'test' } },
     },
     webServer: {
+      // `inject` waits for the listener, so the real service always answers an
+      // origin here; the stand-in mirrors that contract.
+      getOrigin: () => 'http://127.0.0.1:3080',
       register(route: { path: string; handler: (req: unknown, res: unknown) => Promise<void> | void }) {
         routes.push(route)
         return () => undefined
