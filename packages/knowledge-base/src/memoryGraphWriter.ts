@@ -65,6 +65,7 @@ import { parseSimpleYaml, stringifySimpleYaml, writeFileAtomic, type YamlRecord 
 import { isSafeMemorySlug } from './memoryTypes.ts'
 import { clipMemoryLine, firstMemorySentence, looksTechnicalMemoryValue } from './memoryDisplay.ts'
 import { isTypeOnlySceneTitle } from './memoryScenes.ts'
+import { SCENE_SUBSCENE_EDGE_TYPE, containmentTree } from './graphContainment.ts'
 
 /** Default graph id, matching the design's `personal-memory/graph.rl`. */
 export const PERSONAL_MEMORY_GRAPH_ID = 'personal-memory'
@@ -72,6 +73,12 @@ export const PERSONAL_MEMORY_GRAPH_ID = 'personal-memory'
 export const MEMORY_SCENES_DIR = 'scenes'
 /** Edge type from a scene topic node to each member document node. */
 export const SCENE_MEMBER_EDGE_TYPE = 'has_member'
+/**
+ * Reserved containment edge type: scene → sub-scene (from=parent, to=child).
+ * Curated overlay only — derived sync never creates or removes these edges;
+ * write-time tree invariants live in graphContainment.ts (kg_add / kg_set).
+ */
+export { SCENE_SUBSCENE_EDGE_TYPE } from './graphContainment.ts'
 
 /** One derived scene: a kg topic node whose body is the scene cues. */
 export interface MemorySceneSpec {
@@ -497,17 +504,59 @@ export class MemoryGraphWriter {
     for (const [rel, spec] of wanted) {
       edgeMembers.set(spec.id, spec.memberPaths.filter(member => memoryPaths.has(`${this.memoryRoot}/${member}`)))
     }
-    for (const doc of existing.values()) {
-      if (wanted.has(doc.rel) || doc.origin === 'ai') continue
-      const resolvable = doc.memberPaths.filter(member => memoryPaths.has(`${this.memoryRoot}/${member}`))
-      if (resolvable.length === 0 && !doc.archived) {
+    // Container parents (curated scenes with live sub-scene children) are not
+    // empty: their content is the subtree, so the empty-scene archive skips them.
+    const existingManifest = await this.tryLoadManifest()
+    const sceneNodes = existingManifest?.nodes ?? []
+    const sceneNodeId = (sceneId: string): string | undefined =>
+      sceneNodes.find(node => node.path === `${this.memoryRoot}/${MEMORY_SCENES_DIR}/${sceneId}.md`)?.id
+    const subsceneTree = containmentTree((existingManifest?.edges ?? [])
+      .filter(edge => edge.type === SCENE_SUBSCENE_EDGE_TYPE))
+    // Empty-scene archiving is a fixed point, not a per-document pass: archiving
+    // a child can make its container parent empty in the SAME sync, regardless
+    // of document iteration order.
+    const curatedDocs = [...existing.values()].filter(doc => !wanted.has(doc.rel) && doc.origin !== 'ai')
+    const resolvableByDoc = new Map(curatedDocs.map(doc => [
+      doc.id,
+      doc.memberPaths.filter(member => memoryPaths.has(`${this.memoryRoot}/${member}`)),
+    ] as const))
+    const willArchive = new Set<string>()
+    const childSceneIds = (docId: string): string[] => {
+      const parentNodeId = sceneNodeId(docId)
+      if (parentNodeId === undefined) return []
+      const prefix = `${this.memoryRoot}/${MEMORY_SCENES_DIR}/`
+      const ids: string[] = []
+      for (const childId of subsceneTree.childrenOf.get(parentNodeId) ?? []) {
+        const childNode = sceneNodes.find(node => node.id === childId)
+        if (childNode === undefined || !childNode.path.startsWith(prefix)) continue
+        ids.push(childNode.path.slice(prefix.length).replace(/\.md$/iu, ''))
+      }
+      return ids
+    }
+    let cascadeChanged = true
+    while (cascadeChanged) {
+      cascadeChanged = false
+      for (const doc of curatedDocs) {
+        if (doc.archived || willArchive.has(doc.id)) continue
+        if ((resolvableByDoc.get(doc.id) ?? []).length > 0) continue
+        const hasLiveChild = childSceneIds(doc.id).some(childId => {
+          const childDoc = existing.get(childId)
+          return childDoc !== undefined && !childDoc.archived && !willArchive.has(childId)
+        })
+        if (!hasLiveChild) {
+          willArchive.add(doc.id)
+          cascadeChanged = true
+        }
+      }
+    }
+    for (const doc of curatedDocs) {
+      if (willArchive.has(doc.id)) {
         await this.writeSceneDocument(doc.rel, { ...doc.front, status: 'archived' }, doc.body)
         archived.push(doc.id)
       }
-      edgeMembers.set(doc.id, resolvable)
+      edgeMembers.set(doc.id, resolvableByDoc.get(doc.id) ?? [])
     }
 
-    const existingManifest = await this.tryLoadManifest()
     const manifest = existingManifest ?? this.emptyManifest()
     const result = await this.reconcile(manifest, memoryPaths, existingManifest === undefined, pathToId =>
       this.sceneEdgesFrom(edgeMembers, pathToId))
@@ -519,6 +568,12 @@ export class MemoryGraphWriter {
    * with `origin: mixed` that survives derived re-syncs, plus `has_member` edges.
    * Member paths must be existing memory documents; the id defaults to the
    * content hash of the sorted member paths.
+   *
+   * An EMPTY memberPaths array creates a container parent (a domain/project root
+   * whose content is its sub-scenes, linked later via `kg_add type=has_subscene`);
+   * its id then hashes title+cues instead of the empty member list. A container
+   * with live sub-scene children is not "empty" and survives the sync's
+   * empty-scene archiving.
    */
   async createScene(spec: { id?: string; title: string; cues: string; memberPaths: string[] }): Promise<{ id: string; path: string; members: number }> {
     const title = spec.title.trim()
@@ -532,8 +587,8 @@ export class MemoryGraphWriter {
         `scene title must name one semantic topic (project/domain/task event); a memory-type label is a filter facet, not a scene: ${JSON.stringify(spec.title)}`,
       )
     }
-    if (!Array.isArray(spec.memberPaths) || spec.memberPaths.length === 0) {
-      throw new MemoryGraphWriterError('invalid-option', 'scene memberPaths must be a non-empty array of memory document paths')
+    if (!Array.isArray(spec.memberPaths)) {
+      throw new MemoryGraphWriterError('invalid-option', 'scene memberPaths must be an array of memory document paths (empty = container parent for sub-scenes)')
     }
     const memberPaths = [...new Set(spec.memberPaths.map(path => path.trim()))].sort()
     for (const member of memberPaths) {
@@ -546,7 +601,7 @@ export class MemoryGraphWriter {
     }
     const requested = spec.id?.trim() ?? ''
     const id = requested === ''
-      ? `scene-${createHash('sha1').update(memberPaths.join('\u0000')).digest('hex').slice(0, 10)}`
+      ? `scene-${createHash('sha1').update(memberPaths.length > 0 ? memberPaths.join('\u0000') : `${title}\u0000${cues}`).digest('hex').slice(0, 10)}`
       : requested
     if (!isSafeMemorySlug(id)) {
       throw new MemoryGraphWriterError('unsafe-path', `scene id is not a safe file name: ${JSON.stringify(id)}`)
@@ -717,9 +772,20 @@ export class MemoryGraphWriter {
   }
 
   /** Current scene documents with their member edges (derived view listing). */
-  async listScenes(): Promise<Array<{ id: string; title: string; cues: string; origin: string; archived: boolean; members: string[] }>> {
+  async listScenes(): Promise<Array<{
+    id: string; title: string; cues: string; origin: string; archived: boolean; members: string[]
+    /** Manifest node id of the scene document (kg_add edge endpoint); absent without a manifest. */
+    nodeId?: string
+    /** Containment parent scene id (`has_subscene`), when the scene is a sub-scene. */
+    parent?: string
+    /** Direct sub-scene ids (`has_subscene` children), in manifest edge order. */
+    subscenes: string[]
+  }>> {
     const manifest = await this.tryLoadManifest()
-    const scenes: Array<{ id: string; title: string; cues: string; origin: string; archived: boolean; members: string[] }> = []
+    const scenes: Array<{
+      id: string; title: string; cues: string; origin: string; archived: boolean; members: string[]
+      nodeId?: string; parent?: string; subscenes: string[]
+    }> = []
     const directory = join(this.memoryPath, MEMORY_SCENES_DIR)
     let names: string[] = []
     try {
@@ -730,6 +796,14 @@ export class MemoryGraphWriter {
       if (!isErrnoCode(error, 'ENOENT') && !isErrnoCode(error, 'ENOTDIR')) throw error
     }
     const nodeIdByPath = new Map((manifest?.nodes ?? []).map(node => [node.path, node.id] as const))
+    const scenePrefix = `${this.memoryRoot}/${MEMORY_SCENES_DIR}/`
+    const sceneIdByNodeId = new Map<string, string>()
+    for (const node of manifest?.nodes ?? []) {
+      if (node.path.startsWith(scenePrefix) && node.path.toLowerCase().endsWith('.md')) {
+        sceneIdByNodeId.set(node.id, node.path.slice(scenePrefix.length).replace(/\.md$/iu, ''))
+      }
+    }
+    const subsceneTree = containmentTree((manifest?.edges ?? []).filter(edge => edge.type === SCENE_SUBSCENE_EDGE_TYPE))
     for (const name of names) {
       const rel = `${MEMORY_SCENES_DIR}/${name}`
       const text = await readFileSafe(join(this.memoryPath, ...rel.split('/')))
@@ -743,6 +817,11 @@ export class MemoryGraphWriter {
           return node === undefined ? edge.to : node.path.slice(this.memoryRoot.length + 1)
         })
         .sort()
+      const parentNodeId = sceneNodeId === undefined ? undefined : subsceneTree.parentOf.get(sceneNodeId)
+      const parentSceneId = parentNodeId === undefined ? undefined : sceneIdByNodeId.get(parentNodeId)
+      const subsceneIds = sceneNodeId === undefined ? [] : (subsceneTree.childrenOf.get(sceneNodeId) ?? [])
+        .map(childNodeId => sceneIdByNodeId.get(childNodeId))
+        .filter((childId): childId is string => childId !== undefined)
       scenes.push({
         id: name.slice(0, -3),
         title: typeof front.title === 'string' ? front.title : name.slice(0, -3),
@@ -750,6 +829,9 @@ export class MemoryGraphWriter {
         origin: typeof front.origin === 'string' ? front.origin : 'ai',
         archived: front.status === 'archived',
         members,
+        ...(sceneNodeId === undefined ? {} : { nodeId: sceneNodeId }),
+        ...(parentSceneId === undefined ? {} : { parent: parentSceneId }),
+        subscenes: subsceneIds,
       })
     }
     return scenes

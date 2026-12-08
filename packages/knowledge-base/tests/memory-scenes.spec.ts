@@ -617,8 +617,12 @@ describe('curated scene lifecycle: inheritance, archive, create', () => {
       .rejects.toThrow(/does not exist/)
     await expect(writer.createScene({ title: 'x', cues: 'y', memberPaths: ['../evil.md'] }))
       .rejects.toThrow(/safe/)
-    await expect(writer.createScene({ title: 'x', cues: 'y', memberPaths: [] }))
-      .rejects.toThrow(/non-empty/)
+    // An empty memberPaths array creates a container parent (its sub-scenes
+    // carry the content, linked via kg_add has_subscene); a non-array is refused.
+    const container = await writer.createScene({ title: '容器父', cues: '容器 / container', memberPaths: [] })
+    expect(container.members).toBe(0)
+    await expect(writer.createScene({ title: 'x', cues: 'y', memberPaths: 'nope' as unknown as string[] }))
+      .rejects.toThrow(/array/)
   })
 })
 

@@ -8290,6 +8290,14 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
         + '幂等可回滚（返回备份目录）。已迁移则无操作，不重复搬动。',
       '扫描会话时顺带采样规则治理信号：用户负反馈归因到 rule 记 violation，观测到 rule 未送达记 miss；'
         + '扫描结束调用 memory_rule_governance 记录观测并应用提权/强制决策（决策是 AGENTS.md 内化候选证据，不再注入 system prompt），偏好纠正走记忆更新不计数。',
+      '召回反馈与整理优先（dream 顺带，复用同一次扫描、现成字段，无新埋点）：按 memory 技能 references/reorg.md 采集 S1–S5 与 E1–E14 信号'
+        + '（没召回到/反复换词仍难命中/召回被用户否定/语义难召回/关键词干扰 + 扩展信号；E7 条件适用、记忆通道不启用），'
+        + '写 day doc 审计行【整理信号】编号|证据指针|初判|动作；memory_scenes(sync) 返回的 reorgSignals 是确定性结构信号，一并登记。'
+        + '先整理/重归纳（场景合并/拆分/改名/归位、cues+aliases、成员 memberPaths、改挂层次、正文自包含、替代链修复）；'
+        + '整理后同主题同失败模式复发（守护 LLM 比对语义同一性前后证据对）才登记【遗忘候选】报用户批准，绝不自动遗忘；'
+        + '无硬阈值：聚类护栏（7天/12/0.08/≥5）与治理计数（miss/violation）不得挪用为整理/遗忘门。',
+      '冲突待复核优先：memory_record fact 返回 conflict:true（同 key 不同 statement 无显式 supersede）时，写【冲突待复核】day doc 审计行并告诉主人；'
+        + '每轮 dream 开始先处理上一轮以来的【冲突待复核】与【遗忘候选】行——候选执行须用户授权，按 supersede > archived > forget 择一，留审计与 Git 恢复点。',
       '通用必须内化（dream 顺带）：按 guardian.md「AGENTS.md 内化」把严格通用或计数超阈+较通用的 lesson/preference/fact '
         + 'curate 进 AGENTS.md 守护区（memory_agents_md，围栏+150 行硬上限+git 留痕）；显式用户全局硬指令直接写入。',
       '场景图谱（dream 顺带）：场景=有具体语义的主题（项目/领域/任务事件，如「DSH Plus 构建链治理」「公安月报」），不是类型分组——'
@@ -8301,7 +8309,10 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
         + '不匹配的用 memory_scenes(update, memberPaths) 移到正确主题或 memory_scenes(create) 新建主题场景；'
         + '草稿逐个 memory_scenes(update) 精修为语义主题标题、cues 补中英别名，并核对成员；'
         + 'deferred/unassigned 的新条目按内容语义并入既有主题（update memberPaths）或新建；unassignedEntries ≥5 时主动按内容主题 create；'
-        + '过宽的场景主动拆细（单场景 ≤12 成员）；跨场景关联用 kg_add 总图 links。',
+        + '过宽的场景主动拆细（单场景 ≤12 成员）；跨场景关联用 kg_add 总图 links。'
+        + '场景层次（curated 叠加层，不重写平聚类、不迁存储）：按语义主题建父场景（memory_scenes create，memberPaths 可为空=容器父），'
+        + 'kg_add(kind=edge, type=has_subscene) 连父子（写入期校验单亲/无环/自环拒绝，深度软护栏只警告）；'
+        + '父 cues 并集子主题中英别名，召回沿 has_subscene 自上而下路由+祖先 cues 继承，逐层语义剪枝后 has_member 取成员精读。',
       '若收到存储报错告警，先按「存储报错自愈」诊断修复存储，再整理。',
       '只处理投递到本会话的消息，串行处理，不为单条消息新建会话。',
     ].join('\n')
