@@ -183,6 +183,31 @@ describe('popover and chips', () => {
     vi.advanceTimersByTime(600)
     expect((container.querySelector('[data-copilot-popover]') as HTMLDivElement).style.display).toBe('none')
   })
+
+  it('keeps the popover open through the long-press release compatibility pointerdown', () => {
+    vi.useFakeTimers()
+    const { container, frame, doc } = setupFrame()
+    vi.stubGlobal('fetch', vi.fn(async () => sseResponse(SUGGEST_FRAMES)))
+    dispose = mountCockpitCopilot({ frame, container, artifactId: 'app-1', askUrl: '/ask' })
+    const block = doc.getElementById('kpi')!
+    const popover = container.querySelector('[data-copilot-popover]') as HTMLDivElement
+    const touch = (type: string) => {
+      const event = new Event(type, { bubbles: true })
+      Object.assign(event, { touches: [{ clientX: 10, clientY: 10 }] })
+      block.dispatchEvent(event)
+    }
+    touch('touchstart')
+    vi.advanceTimersByTime(500)
+    expect(popover.style.display).toBe('flex')
+    // Release emits touchend then a compatibility pointerdown; the popover must stay open.
+    touch('touchend')
+    block.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    expect(popover.style.display).toBe('flex')
+    // Once the suppression window passes, a real pointerdown closes the popover again.
+    vi.advanceTimersByTime(501)
+    block.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    expect(popover.style.display).toBe('none')
+  })
 })
 
 describe('resolveBlockContext', () => {
