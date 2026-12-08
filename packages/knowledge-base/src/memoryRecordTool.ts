@@ -30,6 +30,7 @@ import { memoryEntryFallbackTitle, memoryEntryTitle, renderMemoryEntryBody } fro
 import { promoteSopToSkill, deleteSopAfterPromotion } from './memorySkillPromotion.ts'
 import { migrateGovernanceToSqlite } from './ruleGovernance.ts'
 import { SCENE_CONTENT_CLIP, clusterMemoryScenes, sceneSpecFromCluster } from './memoryScenes.ts'
+import { collectStructuralReorgSignals } from './memoryReorg.ts'
 import { curateAgentsMdFile, readAgentsMdAutoSection, AgentsMdError } from './memoryAgentsMd.ts'
 import { join } from 'node:path'
 
@@ -235,7 +236,11 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
         + 'sourceSession/sourceSeqs from the calling session — do not restate them. The store merges by topic/error '
         + 'signature/fact key, enforces privacy (secret requires credentialRef, never a plaintext secret), writes one '
         + 'file per entry, and updates the personal memory graph. A superseded entry keeps its file with '
-        + 'status=superseded + supersededBy; recall reads active entries only.',
+        + 'status=superseded + supersededBy; recall reads active entries only. '
+        + 'A fact conflict (a different statement replaced the same fact key without an explicit supersede) returns '
+        + 'conflict:true plus a conflictReview hint: register a 【冲突待复核】 day-doc audit row (key | old→new | evidence | verdict); '
+        + 'the next dream processes pending-review rows first. Reorg/forget pipeline: see the memory skill references/reorg.md — '
+        + 'signals trigger reorg first; a forget candidate needs the before/after recurrence evidence pair and user approval, never auto-executes.',
       parameters: {
         type: { type: 'string', required: true, description: 'preference | lesson | episodic | fact | sop' },
         action: { type: 'string', description: 'For sop: create (default), update or delete.' },
@@ -325,7 +330,13 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
           if (input.type === 'fact') {
             const written = await store.upsertFact(input)
             await writer.registerPath(written.path)
-            return asJson({ ok: true, ...written })
+            return asJson({
+              ok: true,
+              ...written,
+              ...(written.conflict
+                ? { conflictReview: 'conflict: a different statement replaced the same fact key without an explicit supersede. Register a 【冲突待复核】 audit row in the day doc (key | old→new | evidence | initial verdict) and tell the owner; the next dream processes pending-review rows first. Confirm which statement is current; a wrong replacement is corrected via supersede, never by silently keeping both versions.' }
+                : {}),
+            })
           }
           const written = await store.writeSop(input)
           await writer.registerPath(written.path)
@@ -416,7 +427,8 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
         + 'unassigned leftovers one relaxed residual pass; it rebuilds scene topic nodes (scenes/<id>.md, body = cues) with has_member edges. '
         + 'CURATED MEMBERSHIP IS AUTHORITATIVE: a curated (origin=mixed) scene keeps its recorded members across sync; a derived cluster '
         + 'that claims or majority-overlaps it is deferred (reported in deferred/unassigned) for the guardian to audit and merge semantically '
-        + 'via action=update memberPaths. A curated scene with no resolvable members is archived automatically. '
+        + 'via action=update memberPaths. A curated scene with no resolvable members is archived automatically, '
+        + 'unless it is a container parent with live sub-scene children. '
         + 'After sync, audit EVERY scene member against the topic (action=get returns full member bodies): move mismatched members to the '
         + 'right topic or a new one via action=update memberPaths / action=create; rename every draft title to a semantic topic via action=update; '
         + 'when unassigned >= 5, create curated scenes for the leftover topics with action=create. '
@@ -427,7 +439,14 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
         + 'action=update (guardian only) refines one scene title/cues AND/OR sets its semantic membership (memberPaths, validated existing '
         + 'memory documents; empty array clears membership) and revives an archived scene — cues MUST '
         + 'carry bilingual zh+en alias/synonym trigger words so pure BM25 recall can hit the scene. '
-        + 'Scenes are a derived view, not a second authority; cross-scene relations use the overview graph links (kg_add graph=总图).',
+        + 'HIERARCHY (curated overlay): action=create accepts an EMPTY memberPaths array for a container parent (a domain/project root); '
+        + 'link parent→child with kg_add(kind=edge, type=has_subscene) — write-time tree invariants refuse self-loops/cycles/multiple parents, '
+        + 'depth beyond the soft guard warns. Write parent cues as the union of child-topic bilingual aliases: recall routes top-down '
+        + '(root cues shortlist → guardian LLM semantic pruning → has_subscene descent → has_member members → action=get close reading) '
+        + 'with ancestor-cue inheritance. list/get expose parent/subscenes/nodeId. Derived flat clustering is unchanged (leaf candidate generator). '
+        + 'Scenes are a derived view, not a second authority; cross-scene relations use the overview graph links (kg_add graph=总图). '
+        + 'action=sync also returns reorgSignals: deterministic structural feedback signals (E4/E6/E8/E9/E10/E14) from existing fields — '
+        + 'register them as 【整理信号】 day-doc audit rows and reorganize FIRST (memory skill references/reorg.md); no signal auto-forgets.',
       parameters: {
         action: { type: 'string', description: 'sync (default) | list | get | create | update.' },
         sceneId: { type: 'string', description: 'Scene id for action=get/update; optional explicit id for action=create.' },
@@ -481,6 +500,8 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
               cues: scene.cues,
               origin: scene.origin,
               memberCount: scene.members.length,
+              ...(scene.parent === undefined ? {} : { parent: scene.parent }),
+              subscenes: scene.subscenes,
               members,
             })
           }
@@ -493,8 +514,8 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
             if (title.trim() === '' || cues.trim() === '') {
               throw new KnowledgeToolError('invalid', 'action=create requires title and cues (cues with zh+en alias trigger words)')
             }
-            if (!Array.isArray(args.memberPaths) || args.memberPaths.length === 0) {
-              throw new KnowledgeToolError('invalid', 'action=create requires a non-empty memberPaths array of memory document paths')
+            if (!Array.isArray(args.memberPaths)) {
+              throw new KnowledgeToolError('invalid', 'action=create requires a memberPaths array of memory document paths (empty array = container parent for sub-scenes)')
             }
             const memberPaths = args.memberPaths.map(value => String(value))
             const sceneId = typeof args.sceneId === 'string' && args.sceneId.trim() !== '' ? args.sceneId.trim() : undefined
@@ -542,6 +563,18 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
           const scenesAfter = await writer.listScenes()
           const assigned = new Set(scenesAfter.flatMap(scene => scene.members))
           const unassigned = listed.filter(entry => !assigned.has(entry.path))
+          const unassignedPathList = [...new Set(unassigned.map(entry => entry.path))].sort()
+          // Deterministic structural feedback signals from the SAME sync return
+          // and scene listing (no new instrumentation): reorg-first, never forget.
+          const reorgSignals = collectStructuralReorgSignals({
+            scenes: scenesAfter,
+            sync: {
+              archived: result.archived,
+              inherited: result.inherited,
+              deferred: result.deferred,
+              unassignedPaths: unassignedPathList,
+            },
+          })
           return asJson({
             ok: true,
             action,
@@ -552,7 +585,11 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
             inherited: result.inherited,
             deferred: result.deferred,
             unassignedEntries: unassigned.length,
-            unassignedPaths: [...new Set(unassigned.map(entry => entry.path))].sort().slice(0, 50),
+            unassignedPaths: unassignedPathList.slice(0, 50),
+            ...(reorgSignals.length === 0 ? {} : {
+              reorgSignals,
+              reorgNote: '整理优先：把每条信号写成 day doc 审计行【整理信号】编号|证据指针|初判|动作，先整理/重归纳（合并/拆分/改 cues/改挂层次/成员归位/正文自包含）；整理后同主题同失败模式复发（语义同一性前后证据对）才登记【遗忘候选】报用户批准，绝不自动遗忘。聚类护栏与治理计数不得挪用为遗忘门。流程见 memory 技能 references/reorg.md。',
+            }),
             // Omit (never undefined): the Host's lossless-JSON output check rejects
             // explicit undefined values, and zero drafts is the steady state once
             // every scene is curated.

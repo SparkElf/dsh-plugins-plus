@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createMemoryRecordTools, type MemoryRecordToolHost } from '../src/memoryRecordTool.ts'
 import { MemoryStore } from '../src/memoryStore.ts'
-import { MemoryGraphWriter } from '../src/memoryGraphWriter.ts'
-import { exportGraphJson } from '../src/graphStore.ts'
+import { MemoryGraphWriter, PERSONAL_MEMORY_GRAPH_ID, SCENE_SUBSCENE_EDGE_TYPE } from '../src/memoryGraphWriter.ts'
+import { exportGraphJson, writeManifest } from '../src/graphStore.ts'
+import type { GraphManifest } from '../src/graphModel.ts'
 
 const roots: string[] = []
 async function tempRoot(): Promise<string> {
@@ -162,6 +163,89 @@ describe('memory_scenes tool', () => {
     const root = await tempRoot()
     await expect(tool('memory_scenes', hostFor(root)).execute({ action: 'sync' }, { agent: { id: 'ordinary' } }))
       .rejects.toThrow(/guardian/i)
+  })
+})
+
+describe('conflict pending-review + reorg pipeline surfaces', () => {
+  it('memory_record fact conflict returns conflict:true plus a conflictReview hint', async () => {
+    const root = await tempRoot()
+    const host = hostFor(root)
+    const first = await tool('memory_record', host).execute({
+      type: 'fact', factKind: 'decision', key: '发布口径', statement: '以财务为准',
+    }, { agent: { id: 'guardian-1' } })
+    expect(first).toMatchObject({ ok: true, created: true, conflict: false })
+    expect(first.conflictReview).toBeUndefined()
+    const second = await tool('memory_record', host).execute({
+      type: 'fact', factKind: 'decision', key: '发布口径', statement: '以产品为准',
+    }, { agent: { id: 'guardian-1' } })
+    expect(second).toMatchObject({ ok: true, conflict: true, superseded: first.id })
+    expect(String(second.conflictReview)).toContain('【冲突待复核】')
+    expect(String(second.conflictReview)).toContain('dream')
+    // The old entry stays on disk, marked superseded (replace, not delete);
+    // getEntry/listEntries read active only, so inspect the retained file.
+    const oldText = await readFile(join(root, 'personal', 'u1', '个人记忆图谱', first.path as string), 'utf8')
+    expect(oldText).toContain('status: superseded')
+    expect(oldText).toContain(`supersededBy: ${String(second.id)}`)
+  })
+
+  it('memory_scenes create accepts an empty memberPaths container parent', async () => {
+    const root = await tempRoot()
+    const host = hostFor(root)
+    const created = await tool('memory_scenes', host).execute({
+      action: 'create', title: '构建链治理', cues: '构建链 / build chain；别名: 构建, build', memberPaths: [],
+    }, { agent: { id: 'guardian-1' } })
+    expect(created).toMatchObject({ ok: true, members: 0 })
+    const listed = await tool('memory_scenes', host).execute({ action: 'list' }, { agent: { id: 'guardian-1' } })
+    const scenes = listed.scenes as Array<{ id: string; origin: string; subscenes: string[] }>
+    expect(scenes.find(scene => scene.id === created.id)).toMatchObject({ origin: 'mixed', subscenes: [] })
+  })
+
+  it('memory_scenes sync returns deterministic reorgSignals with a reorg-first note', async () => {
+    const root = await tempRoot()
+    const host = hostFor(root)
+    const store = await host.storeFor('u1')
+    await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K1', statement: '甲', sourceSession: 'session-1' })
+    await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K2', statement: '乙', sourceSession: 'session-1' })
+    const synced = await tool('memory_scenes', host).execute({ action: 'sync' }, { agent: { id: 'guardian-1' } })
+    const signals = synced.reorgSignals as Array<{ signal: string; evidence: string[]; verdict: string; action: string }>
+    expect(signals.length).toBeGreaterThan(0)
+    // The derived draft is unrefined → E6; no signal ever instructs forgetting.
+    expect(signals.some(row => row.signal === 'E6')).toBe(true)
+    for (const row of signals) {
+      expect(row.evidence.length).toBeGreaterThan(0)
+      expect(row.action).not.toMatch(/forget|真删/i)
+    }
+    expect(String(synced.reorgNote)).toContain('整理优先')
+    expect(String(synced.reorgNote)).toContain('绝不自动遗忘')
+  })
+
+  it('memory_scenes get exposes the containment parent and subscenes', async () => {
+    const root = await tempRoot()
+    const host = hostFor(root)
+    const store = await host.storeFor('u1')
+    const entry = await store.upsertFact({ type: 'fact', factKind: 'decision', key: 'K', statement: 'S' })
+    const parent = await tool('memory_scenes', host).execute({
+      action: 'create', title: '领域根', cues: '领域 / domain', memberPaths: [],
+    }, { agent: { id: 'guardian-1' } })
+    const child = await tool('memory_scenes', host).execute({
+      action: 'create', title: '任务事件', cues: '任务 / task event', memberPaths: [entry.path],
+    }, { agent: { id: 'guardian-1' } })
+    // The guardian links parent→child via kg_add has_subscene; inject the edge here.
+    const listed = await tool('memory_scenes', host).execute({ action: 'list' }, { agent: { id: 'guardian-1' } })
+    const scenes = listed.scenes as Array<{ id: string; nodeId?: string }>
+    const parentNodeId = scenes.find(scene => scene.id === parent.id)!.nodeId!
+    const childNodeId = scenes.find(scene => scene.id === child.id)!.nodeId!
+    const scopeRoot = join(root, 'personal', 'u1')
+    const exported = await exportGraphJson(join(scopeRoot, '.graphs', PERSONAL_MEMORY_GRAPH_ID))
+    const manifest = JSON.parse(exported!) as GraphManifest
+    manifest.edges.push({ id: 'sub-1', from: parentNodeId, to: childNodeId, type: SCENE_SUBSCENE_EDGE_TYPE })
+    await writeManifest(join(scopeRoot, '.graphs', PERSONAL_MEMORY_GRAPH_ID), { manifest, raw: manifest as unknown as Record<string, unknown> })
+
+    const got = await tool('memory_scenes', host).execute({ action: 'get', sceneId: child.id }, { agent: { id: 'guardian-1' } })
+    expect(got).toMatchObject({ ok: true, parent: parent.id, subscenes: [] })
+    const gotParent = await tool('memory_scenes', host).execute({ action: 'get', sceneId: parent.id }, { agent: { id: 'guardian-1' } })
+    expect(gotParent).toMatchObject({ ok: true, subscenes: [child.id] })
+    expect(gotParent.parent).toBeUndefined()
   })
 })
 

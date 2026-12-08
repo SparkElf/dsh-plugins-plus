@@ -54,7 +54,8 @@ import {
 } from './memoryBindings.ts'
 import { MemoryStore, entryIsActive, type ListedMemoryEntry, type MemoryMetaSeam } from './memoryStore.ts'
 import { memoryEntryContent, memoryEntryTitle, memoryEntryUpdatedAt } from './memoryDisplay.ts'
-import { MEMORY_SCENES_DIR, PERSONAL_MEMORY_GRAPH_ID, SCENE_MEMBER_EDGE_TYPE } from './memoryGraphWriter.ts'
+import { MEMORY_SCENES_DIR, PERSONAL_MEMORY_GRAPH_ID, SCENE_MEMBER_EDGE_TYPE, SCENE_SUBSCENE_EDGE_TYPE } from './memoryGraphWriter.ts'
+import { containmentTree } from './graphContainment.ts'
 import { readSharedMemoryCandidates, type SharedMemoryCandidate } from './memoryShared.ts'
 import { SHARED_MEMORY_GRAPH_ID } from './memoryPromotion.ts'
 import type { Privacy } from './memoryTypes.ts'
@@ -736,6 +737,18 @@ function snippetAround(body: string, terms: readonly string[]): string {
  * document's `sourceRefs` is the member-count fallback. Archived scenes
  * (`status: archived`, the sync's empty-scene retirement mark) never surface
  * in recall; a guardian `memory_scenes(update)` revives them.
+ *
+ * HIERARCHY ROUTING (curated `has_subscene` overlay, design §6): matching is
+ * top-down with ANCESTOR-CUE INHERITANCE — a scene's effective retrieval text
+ * is its own title/cues plus every non-archived ancestor's title/cues, so a
+ * child whose cues lack a query term is still reached through the parent's
+ * bilingual aliases. A query that hits a root therefore shortlists its whole
+ * live subtree as SUMMARIES (never member text); the searching agent (guardian
+ * LLM) prunes irrelevant branches semantically and drills down via
+ * `memory_scenes(action=get)` / kg — round 1 only exposes the tree position
+ * (ancestor chain + direct sub-scenes) and the hit source so that pruning is
+ * possible. Subtrees with no lexical connection to the query never surface.
+ * Without containment edges this degrades to the flat cue matching above.
  */
 async function resolveSceneSummaries(
   personalMemoryRoot: string,
@@ -772,7 +785,18 @@ async function resolveSceneSummaries(
     return sourceRefs.length
   }
 
-  const hits: Array<{ entry: MemoryContextEntry; score: number }> = []
+  // Read every scene document once: the tree walk needs ancestors/children too.
+  interface SceneDoc {
+    sceneId: string
+    name: string
+    title: string
+    cues: string
+    archived: boolean
+    origin: MemoryOrigin
+    reviewStatus: MemoryReviewStatus
+    sourceRefs: string[]
+  }
+  const docs = new Map<string, SceneDoc>()
   for (const name of names) {
     const sceneId = name.slice(0, -3)
     let text: string
@@ -783,48 +807,119 @@ async function resolveSceneSummaries(
     }
     const document = splitFrontMatter(text)
     const attributes = readDocumentAttributes(document.frontMatter)
-    const cues = document.body.trim()
-    const title = attributes.title ?? sceneId
-    const hay = `${title}\n${cues}`.toLowerCase()
-    const score = terms.filter(term => hay.includes(term)).length
-    if (score === 0) continue
     const front = document.frontMatter === null || document.frontMatter.trim() === ''
       ? {}
       : parseSimpleYaml(document.frontMatter)
-    if (front.status === 'archived') continue
     const sourceRefs = Array.isArray(front.sourceRefs)
       ? (front.sourceRefs as unknown[]).filter((value): value is string => typeof value === 'string')
       : []
-    const memberCount = memberCountOf(sceneId, sourceRefs)
+    docs.set(sceneId, {
+      sceneId,
+      name,
+      title: attributes.title ?? sceneId,
+      cues: document.body.trim(),
+      archived: front.status === 'archived',
+      origin: attributes.origin ?? 'ai',
+      reviewStatus: attributes.reviewStatus ?? 'draft',
+      sourceRefs,
+    })
+  }
+
+  // Containment tree (has_subscene) projected from manifest node ids to scene ids.
+  const sceneIdByNodeId = new Map<string, string>()
+  for (const node of graph?.nodes ?? []) {
+    for (const prefix of [`${folder}/${MEMORY_SCENES_DIR}/`, `${MEMORY_SCENES_DIR}/`]) {
+      if (node.path.startsWith(prefix) && node.path.toLowerCase().endsWith('.md')) {
+        sceneIdByNodeId.set(node.id, node.path.slice(prefix.length).slice(0, -3))
+        break
+      }
+    }
+  }
+  const tree = containmentTree((graph?.edges ?? []).filter(edge => edge.type === SCENE_SUBSCENE_EDGE_TYPE))
+  const parentOfScene = new Map<string, string>()
+  const childrenOfScene = new Map<string, string[]>()
+  for (const [childNodeId, parentNodeId] of tree.parentOf) {
+    const child = sceneIdByNodeId.get(childNodeId)
+    const parent = sceneIdByNodeId.get(parentNodeId)
+    if (child === undefined || parent === undefined) continue
+    parentOfScene.set(child, parent)
+    const siblings = childrenOfScene.get(parent)
+    if (siblings === undefined) childrenOfScene.set(parent, [child])
+    else siblings.push(child)
+  }
+
+  const hits: Array<{ entry: MemoryContextEntry; score: number; ownScore: number }> = []
+  for (const doc of docs.values()) {
+    if (doc.archived) continue
+    const ownHay = `${doc.title}\n${doc.cues}`.toLowerCase()
+    const ownScore = terms.filter(term => ownHay.includes(term)).length
+    // Ancestor-cue inheritance: walk up the single-parent chain; a retired
+    // (archived) ancestor stops the inheritance — its cues no longer boost.
+    const ancestors: SceneDoc[] = []
+    const visited = new Set<string>([doc.sceneId])
+    let parentId = parentOfScene.get(doc.sceneId)
+    while (parentId !== undefined && !visited.has(parentId)) {
+      visited.add(parentId)
+      const parentDoc = docs.get(parentId)
+      if (parentDoc === undefined || parentDoc.archived) break
+      ancestors.push(parentDoc)
+      parentId = parentOfScene.get(parentId)
+    }
+    const ancestorHay = ancestors.map(ancestor => `${ancestor.title}\n${ancestor.cues}`).join('\n').toLowerCase()
+    const score = terms.filter(term => ownHay.includes(term) || ancestorHay.includes(term)).length
+    if (score === 0) continue
+    const viaAncestor = ownScore === 0
+      ? ancestors.find(ancestor => terms.some(term => `${ancestor.title}\n${ancestor.cues}`.toLowerCase().includes(term)))?.sceneId
+      : undefined
+    // Navigation lines let the searching agent prune top-down: tree position,
+    // direct sub-scenes (drill-down candidates) and the hit source.
+    const navLines: string[] = []
+    if (ancestors.length > 0) {
+      navLines.push(`树位置（tree）: ${[...ancestors].reverse().map(ancestor => ancestor.title).join(' → ')} → ${doc.title}`)
+    }
+    const children = (childrenOfScene.get(doc.sceneId) ?? [])
+      .map(childId => docs.get(childId))
+      .filter((child): child is SceneDoc => child !== undefined && !child.archived)
+    if (children.length > 0) {
+      navLines.push(`子场景（subscenes）: ${children.map(child => `${child.title} (${child.sceneId})`).join('、')}`)
+    }
+    if (viaAncestor !== undefined) {
+      navLines.push(`命中来源: 祖先 cues 继承（${viaAncestor}），本场景自身 cues 未命中`)
+    }
+    const body = navLines.length === 0 ? doc.cues : `${doc.cues}\n${navLines.join('\n')}`
+    const memberCount = memberCountOf(doc.sceneId, doc.sourceRefs)
     hits.push({
       score,
+      ownScore,
       entry: {
         mode: 'scene',
         graphId: PERSONAL_MEMORY_GRAPH_ID,
         sourceType: 'scene',
-        sourceId: sceneId,
-        title,
+        sourceId: doc.sceneId,
+        title: doc.title,
         type: 'topic',
         authority: 'advisory',
         kind: 'memory',
         strength: 'reference',
         enforced: false,
         channel: 'retrieval',
-        origin: attributes.origin ?? 'ai',
-        reviewStatus: attributes.reviewStatus ?? 'draft',
+        origin: doc.origin,
+        reviewStatus: doc.reviewStatus,
         status: 'active',
         sourceVersion: 1,
-        path: `${MEMORY_SCENES_DIR}/${name}`,
+        path: `${MEMORY_SCENES_DIR}/${doc.name}`,
         privacy: 'private',
         memberCount,
-        body: cues,
+        body,
         nonOverridable: false,
-        chars: title.length + cues.length + ENTRY_METADATA_CHARS,
+        chars: doc.title.length + body.length + ENTRY_METADATA_CHARS,
       },
     })
   }
-  // Scene boost: more matched query terms = more relevant scene; id breaks ties.
-  hits.sort((left, right) => right.score - left.score || compareText(left.entry.sourceId, right.entry.sourceId))
+  // Scene boost: more matched query terms = more relevant scene; an own-cue hit
+  // outranks an inherited-only hit at equal score; id breaks remaining ties.
+  hits.sort((left, right) => right.score - left.score || right.ownScore - left.ownScore
+    || compareText(left.entry.sourceId, right.entry.sourceId))
   return hits.map((hit, index) => ({ ...hit.entry, ftsRank: index + 1 }))
 }
 

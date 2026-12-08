@@ -82,6 +82,7 @@ import {
   type KnowledgeGraphTopic,
 } from './graphTypes.ts'
 import { scopeFromAlias } from './scopeAliases.ts'
+import { isContainmentEdgeType, validateContainmentEdge } from './graphContainment.ts'
 
 /** The Host operations graph tools compose. Actual paths are authoritative. */
 export interface KnowledgeGraphToolHost extends Pick<
@@ -3317,6 +3318,10 @@ async function addToGraphJson(
     }
     const type = (args.type ?? '').trim()
     if (type === '') throw new KnowledgeToolError('invalid', 'type (the relation label) is required for an edge', id)
+    // Containment family (has_subscene): write-time tree invariants — single
+    // parent, acyclic, no self-loop; the depth guard only warns (soft guardrail).
+    const containment = validateContainmentEdge(state.manifest.edges, { id, from, to, type })
+    if (!containment.ok) throw new KnowledgeToolError('invalid', containment.message, id)
     const authority = enumArg(args.authority, AUTHORITIES, 'authority') ?? 'advisory'
     const internalizable = booleanArg(args.internalizable, 'internalizable') ?? true
     const origin = enumArg(args.origin, ORIGINS, 'origin') ?? 'human'
@@ -3342,6 +3347,7 @@ async function addToGraphJson(
         ok: true, draft: true, action: 'add', kind: 'edge', format: 'graph-json',
         graph: graph.path, id, from, to, type,
         ...(content === undefined ? {} : { doc: docPath, content }),
+        ...(containment.warnings.length === 0 ? {} : { warnings: containment.warnings }),
         next: 'show this draft to the user; call again with confirm:true to write it',
       }
     }
@@ -3376,6 +3382,7 @@ async function addToGraphJson(
     return {
       ok: true, action: 'add', kind: 'edge', format: 'graph-json', graph: graph.path, id, from, to, type,
       ...(content === undefined ? {} : { path: viewPath, doc: docPath }), audit,
+      ...(containment.warnings.length === 0 ? {} : { warnings: containment.warnings }),
     }
   }
 
@@ -3549,6 +3556,12 @@ async function setOnGraphJson(
   }
   const type = (args.type ?? edge.type).trim()
   if (type === '') throw new KnowledgeToolError('invalid', 'type must not be empty', edge.id)
+  // A type change re-validates the containment family (the edge itself is
+  // excluded by id); unchanged types keep legacy data loadable/editable.
+  const containment = type === edge.type
+    ? { ok: true as const, warnings: [] as string[] }
+    : validateContainmentEdge(state.manifest.edges, { id: edge.id, from: edge.from, to: edge.to, type })
+  if (!containment.ok) throw new KnowledgeToolError('invalid', containment.message, edge.id)
   const authority = enumArg(args.authority, AUTHORITIES, 'authority') ?? edge.authority
   const internalizable = booleanArg(args.internalizable, 'internalizable') ?? edge.internalizable
   const body = args.body
@@ -3603,6 +3616,7 @@ async function setOnGraphJson(
       graph: graph.path, id: edge.id, doc: manifestDoc, before: {
         type: edge.type, authority: edge.authority, internalizable: edge.internalizable, missing: edge.missing,
       }, after: { type, authority, internalizable }, content,
+      ...(containment.warnings.length === 0 ? {} : { warnings: containment.warnings }),
       next: 'show this draft to the user; call again with confirm:true to write it',
     }
   }
@@ -3637,7 +3651,11 @@ async function setOnGraphJson(
     action: 'edit', relPath: viewDoc, tool: 'kg_set', graphId: graph.path, topicId: edge.id,
     intent: 'update edge', diffSummary: 'updated ' + changed.join(', '), outcome: 'applied',
   })
-  return { ok: true, action: 'set', kind: 'edge', format: 'graph-json', graph: graph.path, id: edge.id, doc: manifestDoc, after: { type, authority, internalizable }, audit }
+  return {
+    ok: true, action: 'set', kind: 'edge', format: 'graph-json', graph: graph.path, id: edge.id, doc: manifestDoc,
+    after: { type, authority, internalizable }, audit,
+    ...(containment.warnings.length === 0 ? {} : { warnings: containment.warnings }),
+  }
 }
 
 /** `kg_del` for a `.graphs/<id>` manifest graph: move to `_trash`, never delete. */
@@ -3770,7 +3788,9 @@ export const createKnowledgeGraphTools = (host: KnowledgeGraphToolHost) => [
       + 'Graph-json graphs (format=graph-json, stored under .graphs/<id>/graph.rl): kind=node creates the node document at "path" '
       + 'with an id/type/title/authority/internalizable/origin/reviewStatus/tags/sourceRefs front matter block and appends {id,path} '
       + 'to the graph manifest; kind=edge appends {id,from,to,type} and, when a body or edge attributes are given, writes .graphs/<id>/links/<id>.md. '
-      + 'Duplicate ids and unknown edge endpoints are refused. "graph" is the graph path or name; "kind" is topic/link for a legacy graph, '
+      + 'Duplicate ids and unknown edge endpoints are refused. type=has_subscene is the reserved containment edge (scene→sub-scene, from=parent, to=child): '
+      + 'write-time tree invariants refuse self-loops, cycles and multiple parents; a chain deeper than the soft depth guard returns a warning, not a refusal. '
+      + '"graph" is the graph path or name; "kind" is topic/link for a legacy graph, '
       + 'node/edge for a graph-json graph, or graph to create one. '
       + 'The computed overview graph 总图 is read-only: kind=edge on graph="总图" (or "__overview__") writes a cross-graph link to '
       + 'personal/.graphs/__overview__/links.json using fromGraph/toGraph (graph ids) plus from/to (node ids); kind=node there is refused.',

@@ -1,18 +1,19 @@
 ---
 name: memory
 summary: 个人记忆系统：守护会话、记忆抽取与 SOP 评估准则
-description: 个人记忆系统的统一入口。记忆守护会话、记忆抽取子代理、SOP 评估子代理，以及任何需要判断“什么值得长期记住、怎么合并纠偏、SOP 是否该晋升”的任务都先读本技能，再按角色加载 references 中的对应准则。
+description: 个人记忆系统的统一入口。记忆守护会话、记忆抽取子代理、SOP 评估子代理，以及任何需要判断“什么值得长期记住、怎么合并纠偏、SOP 是否该晋升”的任务都先读本技能，再按角色加载 references 中的对应准则。召回反馈整理（reorg）、重归纳（re-induct）、遗忘候选评估（forget-candidate）、场景树层次整理与冲突待复核也走本技能：实证信号→整理优先→复发才候选，无硬阈值、不自动遗忘。
 ---
 
 # Memory
 
- 个人记忆只有一套写入链路：普通会话留下消息和工具轨迹，**记忆守护会话**是唯一写入者；抽取与 SOP 评估子代理只产出带证据的判断，不直接写记忆。三条角色准则放在 `references/`，按当前角色只读一份，不要一次全读。Git 远程备份是可选能力，见 [references/remote-backup.md](references/remote-backup.md)，仅在用户开启 `gitRemoteEnabled` 后才执行。
+ 个人记忆只有一套写入链路：普通会话留下消息和工具轨迹，**记忆守护会话**是唯一写入者；抽取与 SOP 评估子代理只产出带证据的判断，不直接写记忆。四条角色准则放在 `references/`，按当前角色只读一份，不要一次全读。Git 远程备份是可选能力，见 [references/remote-backup.md](references/remote-backup.md)，仅在用户开启 `gitRemoteEnabled` 后才执行。
 
 ## 什么时候用
 
 - 当前会话是记忆守护会话，收到 idle / compaction / dream 消息；
 - 被派为记忆抽取子代理，要从会话轨迹里提长期候选；
 - 被派为 SOP 评估子代理，要判断活跃 SOP 是否被使用、是否有效、下一步怎么办；
+- 召回反馈命中整理信号（没召回到/换词仍难命中/召回被否/语义难召回/关键词干扰），或 dream 扫描要采集 S1–S5/E1–E14 信号、做场景树层次整理、处理冲突待复核与遗忘候选；
 - 用户问记忆规则、隐私分级、SOP 晋升标准，或要求整理/遗忘某条记忆。
 
 ## 先选角色
@@ -22,6 +23,7 @@ description: 个人记忆系统的统一入口。记忆守护会话、记忆抽�
 | 记忆守护会话（唯一写入者） | [references/guardian.md](references/guardian.md) | 合并、纠偏、遗忘、日文档、SOP 晋升与审计 |
 | 记忆抽取子代理 | [references/extract.md](references/extract.md) | 五类候选 + 证据，不改写记忆 |
 | SOP 评估子代理 | [references/sop-evaluate.md](references/sop-evaluate.md) | 每份 SOP 的用量/效果判断与修订/晋升/保留/淘汰建议 |
+| 整理/重归纳/遗忘候选评估（守护 dream/idle 命中信号，或被派整理子代理） | [references/reorg.md](references/reorg.md) | 信号审计行 + 整理优先动作 + 复发证据对 + 候选登记（不执行） |
 
 守护会话派子代理时，明确告诉它读哪份参考；子代理不要把详细报告当成交付，只回一段结论，详细证据留在临时报告里由守护会话读取后删除。
 
@@ -49,14 +51,15 @@ description: 个人记忆系统的统一入口。记忆守护会话、记忆抽�
 
 - **增量搜索**：搜前先看本会话已做的 memory_search；相似关键词搜过且结果仍在上下文 → 复用，不重搜；只有当前任务需要没搜过的新关键词才新搜。
 - **两阶段**：`memory_search(query=...)` 走 FTS/BM25，第一轮只返回命中 scene 的摘要（id/title/cues/成员数，按 cue 相关性提分排序）+ 关键词命中片段的 snippet，**不自动展开 scene 成员全文**；第二轮选定 scene 后 `memory_scenes(action=get, sceneId=...)` 拉成员片段精读（或按 path/entryId 精读原文/图谱）。scene 提分不覆盖强制规则。不裁剪：结果分页（limit/offset/total/has_more），按 nextOffset 续页。
+- **层次路由（curated 场景树）**：有 `has_subscene` 容器边时，召回自上而下：根/祖先 cues 入围（子场景缺词由祖先中英别名继承覆盖）→ 命中子树以摘要呈现（含树位置/子场景/命中来源）→ 你逐层**语义剪枝**不相关整枝 → 沿 has_subscene 下钻、has_member 取成员 → 第二轮精读。词面入围 + 守护 LLM 剪枝，不做向量。
 - **场景检索**：记忆按场景组织在图谱（scene=topic 节点，正文=cues 线索，has_member edges 指向跨类型成员）。场景=有具体语义的主题（项目/领域/任务事件），不是类型分组；类型（踩坑/事实/偏好/教训/SOP）只是过滤 facet，不占场景容器。一个任务要召回多片段时，先找 scene（memory_search 的 scene 摘要 / kg_get / memory_scenes list），再 `memory_scenes(action=get)` 沿 members 精读；跨场景走总图 links。已归档场景（status=archived，空场景自动退役标记）不进召回，守护 update 精修可复活。
 - **FTS 别名**：scene 的 cues 与 lesson 写入必须带中英别名/同义触发词（如 踩坑/教训/lesson/pitfall），拉高纯 BM25 召回下限。
 
 ## 标准一轮（守护会话）
 
-1. 确定今天真正活跃的会话范围（上次 dream 之后有新增消息或工具事件），扫描时顺带收集规则治理观测（用户负反馈 / rule 未送达）；
+1. 确定今天真正活跃的会话范围（上次 dream 之后有新增消息或工具事件），扫描时顺带收集规则治理观测（用户负反馈 / rule 未送达）与召回反馈信号（S1–S5/E1–E14，见 [references/reorg.md](references/reorg.md)）；先处理上一轮以来的【冲突待复核】与【遗忘候选】审计行；
 2. 并行派抽取子代理和 SOP 评估子代理，各自按对应参考工作；
-3. 合并五类记忆，去重、纠偏、遗忘，更新日文档与当前有效快照；
+3. 合并五类记忆，去重、纠偏、遗忘，更新日文档与当前有效快照；命中整理信号时**整理优先**（重归纳/改 cues/改挂层次/合并），整理后复发才登记遗忘候选报用户批，不自动遗忘；
 4. 评估并晋升 SOP：有效且可复用才沉淀为技能，技能写成功后再删除 SOP；
 5. 扫描收尾调用 `memory_rule_governance` 整批提交治理观测并应用提权/强制决策（纯计数，决策是 AGENTS.md 内化候选证据）；拿不准的归因退回 unattributed，告诉主人确认后以显式 ruleId 重提；
 6. 通用必须内化：按 [references/guardian.md](references/guardian.md)「AGENTS.md 内化」把严格通用或计数超阈+较通用的条目 curate 进 AGENTS.md 守护区（`memory_agents_md`）；
