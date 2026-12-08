@@ -194,7 +194,7 @@ import {
   type MineruBackend,
   type MineruTier,
 } from './deploy.ts'
-import { RemoteError, originFrom, sshManagerRunner, type RemoteHost, type RemoteRunner } from './remote.ts'
+import { RemoteError, sshManagerRunner, type RemoteHost, type RemoteRunner } from './remote.ts'
 import {
   createExtractionQueue,
   type ExtractionOutcome,
@@ -3470,8 +3470,10 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
   const config = deploymentConfig
   const host = ctx
   // The runner needs an absolute origin: a Host-side `fetch` cannot use the
-  // relative paths a browser would accept.
-  const runner: RemoteRunner = sshManagerRunner({ origin: originFrom(host.webServer) })
+  // relative paths a browser would accept. The webserver's own origin accessor
+  // is authoritative (protocol, normalized bind host, live port); `inject`
+  // guarantees the listener is bound before this plugin applies.
+  const runner: RemoteRunner = sshManagerRunner({ origin: host.webServer.getOrigin() })
   const context = planContext(config)
   /** Completed and in-flight step runs, newest last. */
   const runs: StepRun[] = []

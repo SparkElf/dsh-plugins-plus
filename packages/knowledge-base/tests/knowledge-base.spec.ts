@@ -66,7 +66,7 @@ import {
   shquote,
   type DeployPlanContext,
 } from '../src/deploy.ts'
-import { RemoteError, originFrom, sshManagerRunner } from '../src/remote.ts'
+import { RemoteError, sshManagerRunner } from '../src/remote.ts'
 // The wizard's visibility gate is a pure function, so it is tested by calling it.
 import { hasDeployTarget } from '../src/client/deployTarget.ts'
 import { sortAuditRows } from '../src/client/auditPaging.ts'
@@ -193,6 +193,9 @@ function fakeHost(options: { token?: string; fetchImpl?: typeof fetch } = {}) {
       },
     },
     webServer: {
+      // `inject` waits for the listener, so the real service always answers an
+      // origin here; the stand-in mirrors that contract.
+      getOrigin: () => 'http://127.0.0.1:3080',
       register: (route: { path: string; handler: (req: unknown, res: unknown) => Promise<void> | void }) => {
         routes.push(route)
         return () => undefined
@@ -2051,14 +2054,31 @@ describe('ssh-manager transport', () => {
     }
   }
 
-  it('builds an absolute origin, substituting loopback for an unusable bind host', () => {
-    // A Host-side fetch rejects a relative URL, so the runner needs a real origin;
-    // a wildcard or IPv6 bind is not usable as written and this process is loopback-reachable.
-    expect(originFrom({ host: '127.0.0.1', port: 3080 })).toBe('http://127.0.0.1:3080')
-    expect(originFrom({ host: '0.0.0.0', port: 3080 })).toBe('http://127.0.0.1:3080')
-    expect(originFrom({ host: '::', port: 9000 })).toBe('http://127.0.0.1:9000')
-    expect(originFrom({ host: '10.1.2.3', port: 8080 })).toBe('http://10.1.2.3:8080')
-    expect(originFrom({ host: '127.0.0.1', port: 443, protocol: 'https:' })).toBe('https://127.0.0.1:443')
+  it('takes the runner origin from the webserver origin accessor', async () => {
+    // A Host-side fetch rejects a relative URL, so apply reads the webserver's
+    // authoritative origin once; the deploy.hosts route must then reach the
+    // ssh-manager API on exactly that origin, not a guessed port.
+    const seen: string[] = []
+    const { ctx, routes, disposers } = fakeHost({
+      token: 't',
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input)
+        seen.push(url)
+        // The review-context gate reads the wrapper's admin fallback only when
+        // the stub answers an empty object there; the SSH call gets the inventory.
+        const body = url.includes('/api/ai/review/context') ? {} : { hosts: [] }
+        return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+      }) as unknown as typeof fetch,
+    })
+    ctx.webServer.getOrigin = () => 'http://127.0.0.1:3999'
+    try {
+      apply(ctx as never, CONFIG)
+      const reply = await callRoute(routes, 'deploy.hosts', {})
+      expect(reply.hosts).toEqual([])
+      expect(seen).toContain('http://127.0.0.1:3999/dsh-ssh-manager/api/state')
+    } finally {
+      for (const dispose of disposers) dispose()
+    }
   })
 
   it('rejects an empty origin instead of issuing a relative request', () => {
