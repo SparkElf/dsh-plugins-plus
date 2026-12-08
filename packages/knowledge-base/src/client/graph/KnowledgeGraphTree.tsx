@@ -348,7 +348,7 @@ export function KnowledgeGraphTree(props: KnowledgeGraphTreeProps) {
                       badges={group.scene === undefined ? undefined : (
                         <OriginBadges compact origin={group.scene.origin} reviewStatus={group.scene.reviewStatus} authority={group.scene.authority} />
                       )}
-                      glyph={builtinFolderIcon(groupOpen, 14)}
+                      glyph={builtinFolderIcon(14)}
                       onClick={() => {
                         if (group.kind === 'scene' && group.scene !== undefined) {
                           const sceneActive = props.activeTopicId === group.scene.id
@@ -384,7 +384,7 @@ export function KnowledgeGraphTree(props: KnowledgeGraphTreeProps) {
           dir
           expandable
           open={open}
-          glyph={builtinFolderIcon(false, 14)}
+          glyph={builtinFolderIcon(14)}
           onClick={() => { toggle(key) }}
         />
         {open && (
@@ -441,7 +441,7 @@ export function KnowledgeGraphTree(props: KnowledgeGraphTreeProps) {
               dir
               expandable
               open={open}
-              glyph={builtinFolderIcon(false, 14)}
+              glyph={builtinFolderIcon(14)}
               onClick={() => { toggle(key) }}
             />
             {open && (
