@@ -473,3 +473,65 @@ describe('runAsk prose salvage (model answers non-JSON)', () => {
     vi.unstubAllGlobals()
   })
 })
+
+describe('runAsk JSON-mode response format', () => {
+  /** Scripted llm face recording each call's system prompt and responseFormat. */
+  const capturingLlm = (): AskLlmFace & { calls: Array<{ system: string; responseFormat?: 'text' | 'json_object' }> } => {
+    const calls: Array<{ system: string; responseFormat?: 'text' | 'json_object' }> = []
+    return {
+      calls,
+      async *stream(options) {
+        const system = options.system ?? ''
+        calls.push({ system, responseFormat: options.responseFormat })
+        const text = system.includes('只输出一个 JSON 对象')
+          ? JSON.stringify({ sql: 'SELECT month, SUM(amount) AS amount FROM sales LIMIT 10' })
+          : system.includes('JSON 字符串数组')
+            ? '["按区域下钻看构成？"]'
+            : '11 月销售额为 100。'
+        yield { type: 'text-delta', index: 0, text }
+        yield { type: 'finish', index: 0 }
+      },
+    }
+  }
+  const apiOk = () => {
+    const api = new ArtifactApi('http://dataops.test', { resolve: async () => 'ws-jwt' }, 5000)
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      status: 200,
+      ok: true,
+      text: async () => JSON.stringify({ status: 'completed', columns: ['month', 'amount'], rows: [['2026-11', 100]], rowCount: 1 }),
+      headers: { get: () => 'application/json; charset=utf-8' },
+    })))
+    return api
+  }
+  const run = (llm: AskLlmFace, mode: 'ask' | 'suggest') => {
+    const { request, response, record } = fakeHttp()
+    return runAsk({ api: apiOk(), conversations: new AskConversations(), llm: () => llm, model: () => fakeModel, logger: { warn: () => undefined } }, {
+      request: request as never, response: response as never, html: HTML, authorization: 'Bearer ws-jwt',
+      ask: { artifactId: 'app-1', provenance: PROVENANCE, mode, question: mode === 'ask' ? '11 月销售额多少？' : '' },
+    }).then(() => record)
+  }
+
+  it('suggest 与 modify 传 json_object，解释与追问保持 prose', async () => {
+    const llm = capturingLlm()
+    const record = await run(llm, 'ask')
+    expect(record.body).not.toContain('RUN_ERROR')
+    const modify = llm.calls.filter(call => call.system.includes('只输出一个 JSON 对象'))
+    const explain = llm.calls.filter(call => call.system.includes('基于真值表'))
+    const follow = llm.calls.filter(call => call.system.includes('值得继续追问'))
+    expect(modify.length).toBeGreaterThan(0)
+    expect(explain.length).toBeGreaterThan(0)
+    expect(follow.length).toBeGreaterThan(0)
+    for (const call of modify) expect(call.responseFormat).toBe('json_object')
+    for (const call of [...explain, ...follow]) expect(call.responseFormat).toBeUndefined()
+    vi.unstubAllGlobals()
+  })
+
+  it('suggest 模式每次调用都传 json_object', async () => {
+    const llm = capturingLlm()
+    const record = await run(llm, 'suggest')
+    expect(record.body).toContain('suggestions')
+    expect(llm.calls.length).toBeGreaterThan(0)
+    for (const call of llm.calls) expect(call.responseFormat).toBe('json_object')
+    vi.unstubAllGlobals()
+  })
+})

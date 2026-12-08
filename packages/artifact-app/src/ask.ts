@@ -98,6 +98,8 @@ export interface AskLlmFace {
     messages: Array<{ role: 'user'; content: Array<{ type: 'text'; text: string }> }>
     maxTokens?: number
     temperature?: number
+    /** JSON-mode output constraint; host adapters whose wire protocol lacks it ignore the field and reply in prose. */
+    responseFormat?: 'text' | 'json_object'
     signal?: AbortSignal
   }): AsyncIterable<{ type: string; text?: string; reason?: { kind: string; failure?: { message?: string } } }>
 }
@@ -338,8 +340,8 @@ function sse(response: ServerResponse, event: string, data: unknown): void {
   response.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n')
 }
 
-/** Collect the text of one bounded model call. */
-async function collectText(llm: AskLlmFace, route: { provider: string; model: string }, system: string, user: string, maxTokens: number, signal: AbortSignal, temperature?: number): Promise<string> {
+/** Collect the text of one bounded model call; `extra` carries sampling and output-format knobs. */
+async function collectText(llm: AskLlmFace, route: { provider: string; model: string }, system: string, user: string, maxTokens: number, signal: AbortSignal, extra?: { temperature?: number; responseFormat?: 'text' | 'json_object' }): Promise<string> {
   let text = ''
   for await (const chunk of llm.stream({
     provider: route.provider,
@@ -347,7 +349,8 @@ async function collectText(llm: AskLlmFace, route: { provider: string; model: st
     system,
     messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
     maxTokens,
-    ...(temperature === undefined ? {} : { temperature }),
+    ...(extra?.temperature === undefined ? {} : { temperature: extra.temperature }),
+    ...(extra?.responseFormat === undefined ? {} : { responseFormat: extra.responseFormat }),
     signal,
   })) {
     if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
@@ -538,11 +541,11 @@ export async function runAsk(deps: AskRunDeps, options: {
     if (ask.mode === 'suggest') {
       const suggestSystem = '你是驾驶舱问数助手。基于给定指标口径，生成 2-3 条用户最可能想问的中文问题（覆盖口径、环比、下钻构成、异常），每条不超过 25 字。只输出一个 JSON 字符串数组，形如 ["问题1","问题2","问题3"]，禁止解释、markdown 代码块或任何 JSON 之外的文字。'
       const suggestUser = caliber + (historyText === '' ? '' : '\n最近问答：\n' + historyText)
-      let text = await collectText(llm, route, suggestSystem, suggestUser, 300, controller.signal)
+      let text = await collectText(llm, route, suggestSystem, suggestUser, 300, controller.signal, { responseFormat: 'json_object' })
       let questions = readQuestions(text)
       if (questions.length === 0) {
         options.audit?.(`suggest json retry raw=${text.slice(0, 120)}`)
-        text = await collectText(llm, route, suggestSystem + '\n上次输出不是合法 JSON 数组。务必只输出 JSON 字符串数组，不要任何其他文字。', suggestUser, 300, controller.signal)
+        text = await collectText(llm, route, suggestSystem + '\n上次输出不是合法 JSON 数组。务必只输出 JSON 字符串数组，不要任何其他文字。', suggestUser, 300, controller.signal, { responseFormat: 'json_object' })
         questions = readQuestions(text)
       }
       if (questions.length === 0) throw new Error('模型未返回有效推荐问题')
@@ -557,12 +560,12 @@ export async function runAsk(deps: AskRunDeps, options: {
     const schemaHint = await fetchSchemaHint(deps, ask.artifactId, context, authorization)
     const modifySystem = '你是驾驶舱问数助手。把用户问题翻译成对种子 SQL 的改参：只改维度、过滤、时间窗或聚合口径，可用「表结构」列出的列（含种子 SQL 未选中的列，如时间列）。硬约束：单条 SELECT（可 WITH）；FROM/JOIN 只能逐字使用给定 alias，不得访问其他表；结尾 LIMIT 不超过 200；口径类问题原样返回种子 SQL。只输出一个 JSON 对象，形如 {"sql":"SELECT ... LIMIT 200"}，sql 值为单条 SELECT 字符串；禁止解释、markdown 代码块或任何 JSON 之外的文字。'
     const modifyUser = `${caliber}\n可用 alias：${context.aliases.join(', ')}\n${schemaHint}用户问题：${ask.question}` + (historyText === '' ? '' : '\n最近问答：\n' + historyText)
-    let modifyText = await collectText(llm, route, modifySystem, modifyUser, 600, controller.signal, 0)
+    let modifyText = await collectText(llm, route, modifySystem, modifyUser, 600, controller.signal, { temperature: 0, responseFormat: 'json_object' })
     let modified = parseModelJson<{ sql?: unknown }>(modifyText)
     let modifySql = typeof modified?.sql === 'string' ? modified.sql : extractSqlFromProse(modifyText)
     if (modifySql === undefined) {
       options.audit?.(`modify json retry raw=${modifyText.slice(0, 160)}`)
-      modifyText = await collectText(llm, route, modifySystem + '\n上次输出不是合法 JSON。务必只输出 {"sql":"..."} 单个 JSON 对象，不要任何其他文字。', modifyUser, 600, controller.signal, 0.3)
+      modifyText = await collectText(llm, route, modifySystem + '\n上次输出不是合法 JSON。务必只输出 {"sql":"..."} 单个 JSON 对象，不要任何其他文字。', modifyUser, 600, controller.signal, { temperature: 0.3, responseFormat: 'json_object' })
       modified = parseModelJson<{ sql?: unknown }>(modifyText)
       modifySql = typeof modified?.sql === 'string' ? modified.sql : extractSqlFromProse(modifyText)
     }
