@@ -46,6 +46,38 @@ description: 当用户需要基于数据进行深度分析、归因诊断、异�
 
 ---
 
+## 标注反馈与标准查询（仅团队/受管形态）
+
+本节仅在形态路由判定「团队/受管（问数在场）」且 DataOps 资源工具可用时适用；个人版没有 `govern_metadata` 与标准查询工具，跳过本节，仍执行上文个人版硬性规则。
+
+### 用户纠错 → 标注反馈
+
+分析中用户指出 SQL 用错表、用错字段或口径不对时，不要只在本轮口头改正：把纠错沉淀为平台标注，让下次召回直接用到新标注。
+
+1. **定位标注类型**（对应 `govern_metadata` 的四个 target，action 按 target 受限）：
+
+   | 用户指出的问题 | target | action |
+   |---|---|---|
+   | 表选错，或表说明、别名、目录、可见性不对 | `resource` | `update` |
+   | 字段名、字段说明、业务术语、常用标记不对 | `columns` | `patch` |
+   | 表间关联、JOIN 方向、基数不对 | `lineage` | `upsert` / `delete` |
+   | 可复用查询模板的口径、声明表白名单不对 | `standardQuery` | `upsert` / `delete` |
+
+2. **写入流程与团队版 `dataops-governance` 技能的 `references/03-metadata-write.md` 完全同口径，不另造流程**：`search_resources` / `describe_resource` 查真值 → 模型生成 preview（逐字段 before/after 差异与影响范围）→ 用户明确确认 → `govern_metadata`（`confirmed=true`）落库 → 回读汇报。工具是 apply-only：不带 `confirmed=true` 直接拒绝；写入按当前用户身份留审计。
+3. **权限边界**：`govern_metadata` 是管理员/超管的治理通道，写操作须经 `dataops-governance` 技能路由；普通用户不调用写工具，其纠错只整理成修正提案（目标、字段、before/after、依据），提示由管理员确认落库。指标口径（sqlFragment）当前无 `govern_metric` 通道，只能提案，禁止 SQL 直写 `metrics`。
+4. **落库后**：本轮按修正后的口径重新取数并复核受影响的结论；下次 `search_resources` / `search_standard_queries` 召回即用新标注。
+
+### 标准查询（standard_query）用法
+
+取数前先查有没有可复用的标准查询片段，命中则优先沿用其口径：
+
+1. `search_standard_queries` 轻量 top-3 召回：每个候选只带 `{ id, name, summary, sql_template, notes }`；`sql_template=null` 是结构草稿，不可直接执行。
+2. 决定采用某候选后，`get_standard_query(id)` 懒加载完整记录（边端点/基数/扇出、JOIN 键、指标口径、领域标签等派生区），再按其模板与声明组织 SQL。
+3. `execute_sql` 携带 `standardQueryId`：执行审计记录溯源，并强制片段节点授权白名单与扇出 SUM 守卫；守卫给出警告时，必须向用户展示完整警告并获明确确认后才以 `fanoutGuardConfirmed=true` 继续。
+4. 标准查询不路由、不改写 SQL；未命中或不适用时回到 `dataops-query` 正常选表流程，问数边界与选表策略不变。
+
+---
+
 ## 顶层质检公式（硬性过滤标准）
 任何准备输出给用户的结论，都必须经过以下乘法公式校验；**只要有一项为 0，判定为废话，直接丢弃**：
 
