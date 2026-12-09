@@ -208,6 +208,23 @@ describe('enable-switch linkage', () => {
     expect((await directory.listSummaries()).length).toBe(before)
   })
 
+  it('same-day same-direction toggles keep distinct audit files (no overwrite)', async () => {
+    await mount()
+    await service(host).applyEnabled(false)
+    vi.setSystemTime(new Date('2026-12-09T12:00:05Z'))
+    await service(host).applyEnabled(true)
+    vi.setSystemTime(new Date('2026-12-09T12:00:10Z'))
+    await service(host).applyEnabled(false)
+    const toggles = (await directory.listSummaries()).filter(record => record.meta.task === 'toggle')
+    expect(toggles).toHaveLength(3)
+    const paths = toggles.map(record => record.relPath)
+    expect(new Set(paths).size).toBe(3)
+    expect(paths.every(path => /^summary\/2026-12-09-toggle-(on|off)-\d{6}\.md$/.test(path))).toBe(true)
+    const index = await readFile(directory.path('summary', 'index.md'), 'utf8')
+    const rows = index.split('\n').filter(line => line.includes('| toggle |'))
+    expect(rows).toHaveLength(3)
+  })
+
   it('follows the settings document-updated event without a manual call', async () => {
     await mount()
     host.settingsValue.enabled = false
