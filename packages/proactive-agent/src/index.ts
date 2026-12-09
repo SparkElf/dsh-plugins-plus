@@ -107,6 +107,9 @@ interface SettingsFace {
  * differ when the reserved one already started a turn). The inner
  * `agents.createSession` shape (with a `reusable` callback) is NOT this
  * service's surface; calling it here threw and silently skipped the claim.
+ * An explicit-id create under a foreign cwd is refused with RemoteError
+ * `session/conflict` ("session ... belongs to ..."); a create without
+ * sessionId mints a fresh session under the request cwd.
  */
 interface SessionControllerFace {
   create(request: {
@@ -115,6 +118,22 @@ interface SessionControllerFace {
     agentPreset?: string
   }): Promise<{ sessionId: string; agentPreset?: string }>
   resolveAgent(sessionId: string): Promise<{ agent?: DeliveryAgentRef; error?: unknown }>
+}
+
+/**
+ * Whether a claim failure is the host's cwd-ownership refusal: RemoteError
+ * `session/conflict` (the named session belongs to another cwd/release, or
+ * records no cwd). The isolation is correct — the caller must abandon the
+ * stale id and claim a fresh resident, not retry the refusal. Every other
+ * failure stays a transient deferral. The message shape is the fallback for
+ * wrappers that drop the code.
+ * @param error - the caught create failure.
+ * @returns true only for the ownership-refusal surface.
+ */
+export function isSessionCwdConflict(error: unknown): boolean {
+  if ((error as { code?: unknown } | null | undefined)?.code === 'session/conflict') return true
+  const message = error instanceof Error ? error.message : String(error)
+  return /^session "[^"]+" (?:belongs to "[^"]*", not "[^"]*"|records no cwd and cannot be adopted)/.test(message)
 }
 
 /** The preset composition face (same selection a spawned subagent inherits). */
@@ -190,6 +209,8 @@ export function apply(ctx: Context, config: Config): void {
     heartbeatSessionId: undefined as string | undefined,
     lastUserActivityAt: undefined as string | undefined,
     reconciling: false,
+    /** Stale reservation → fresh resident mapping kept for the retry passes. */
+    residentReplacement: undefined as { from: string; to: string } | undefined,
   }
 
   /** Read the authoritative `proactive.enabled` settings key; absent namespace falls back to config. */
@@ -226,6 +247,11 @@ export function apply(ctx: Context, config: Config): void {
    * Claim the reserved heartbeat session id through the host's real create
    * surface; idempotent. Returns the effective session id, or undefined when
    * the claim failed (the caller defers session-targeted work to a later pass).
+   * A cwd-ownership refusal (cross-release switch: the persisted reservation
+   * names a session owned by another release) abandons the stale id and claims
+   * a fresh resident under this release's cwd; the old session stays archived
+   * in its own release, never deleted. The replacement is recorded in summary/
+   * and remembered so retry passes reuse it instead of leaking new sessions.
    */
   const ensureSession = async (sessionId: string): Promise<string | undefined> => {
     if (getAgents()?.get(sessionId) !== undefined) return sessionId
@@ -234,13 +260,54 @@ export function apply(ctx: Context, config: Config): void {
       log.warn(`sessionController unavailable; heartbeat session ${sessionId} left for its first schedule delivery`)
       return undefined
     }
+    const agentPreset = getPresets()?.composedPreset(ctx)
+    const preset = agentPreset === undefined ? {} : { agentPreset }
+    const claim = async (request: { sessionId?: string }): Promise<string | undefined> => {
+      const created = await controller.create({ ...request, cwd, ...preset })
+      return typeof created.sessionId === 'string' && created.sessionId !== '' ? created.sessionId : request.sessionId
+    }
+    // A previous pass already replaced this stale reservation; reuse that
+    // fresh resident instead of claiming another new session on every retry.
+    const replacement = state.residentReplacement
+    const requestedId = replacement !== undefined && replacement.from === sessionId ? replacement.to : sessionId
     try {
-      const agentPreset = getPresets()?.composedPreset(ctx)
-      const created = await controller.create({ sessionId, cwd, ...(agentPreset === undefined ? {} : { agentPreset }) })
-      return typeof created.sessionId === 'string' && created.sessionId !== '' ? created.sessionId : sessionId
+      return await claim({ sessionId: requestedId })
     } catch (error) {
-      log.warn(`claiming heartbeat session ${sessionId} failed`, error)
-      return undefined
+      if (!isSessionCwdConflict(error)) {
+        log.warn(`claiming heartbeat session ${requestedId} failed`, error)
+        return undefined
+      }
+      log.warn(`heartbeat session ${requestedId} belongs to another release cwd; claiming a fresh resident session (old session left archived)`, error)
+      try {
+        const fresh = await claim({})
+        if (fresh === undefined || fresh === requestedId) {
+          log.warn('fresh heartbeat claim answered no new session id; resident replacement deferred')
+          return undefined
+        }
+        state.residentReplacement = { from: sessionId, to: fresh }
+        await recordResidentReplacement(sessionId, fresh, error)
+        return fresh
+      } catch (freshError) {
+        log.warn('claiming fresh heartbeat session failed', freshError)
+        return undefined
+      }
+    }
+  }
+
+  /** Persist the resident replacement audit: old id archived, new id authoritative. */
+  const recordResidentReplacement = async (from: string, to: string, cause: unknown): Promise<void> => {
+    try {
+      const stamp = new Date().toISOString().slice(11, 19).replace(/:/g, '')
+      await directory.writeSummary({
+        task: 'resident',
+        slug: `replace-${stamp}`,
+        received: `认领心跳会话 ${from} 被宿主拒绝（跨 release 归属）：${cause instanceof Error ? cause.message : String(cause)}`,
+        did: `弃用旧 id ${from}（旧会话留档不删），在当前 release cwd 新建认领会话 ${to}；proactive schedule 全集重指向新会话`,
+        delivery: 'n/a',
+        outcome: 'ok',
+      })
+    } catch (error) {
+      log.warn('writing resident replacement summary failed', error)
     }
   }
 
