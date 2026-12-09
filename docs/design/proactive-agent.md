@@ -1,6 +1,6 @@
 # Proactive Agent（个人主动助手）
 
-设计状态：草稿 v4 送审（lead 派工 proactive-agent-design，tree-0a27e34035874f95；本轮文档-only，不实施；v2/v3/v4 同轮落实）。v2 修订（用户澄清初步架构）：双会话角色（后台心跳会话=执行体+账本持有者 / 超级助手会话=用户面处置）+ 投递链（复用现成守护投递机制，send+回读确认，禁自造通道）+ preset 总纲改为「收到心跳投递后的处置规则」+ 心跳会话任务提示词模板 + 验收增补（投递回读实锤、处置三档用例）。v3 修订（用户再修）：统一技能 proactive-agent（SKILL.md=角色+总纲+任务索引+静默门控；references 每任务生产级 prompt+Schema 按需加载）+ schedule.prompt 极简一句短指令（禁塞任务全文）+ 心跳未压缩技能常驻不重复加载/压缩后按需重载 + 验收加二次心跳不重复加载断言与 token 计量对照 + 事件类共用同技能任务库。v4 修订（用户再修）：能力≠启用（SKILL.md 索引列全 26 任务标 enabled/disabled；启用清单唯一配置位=settings namespace proactive-agent.enabledTasks，默认 MVP 四件启用其余关；设置页开关为设计节，实施另批或随 M 模块披露）+ 心跳只执行启用任务（未启用不执行不加载其 reference）+ references 按 8 大类分文件夹 + 启用变更下次心跳生效（无需重启）并记审计 + 验收加未启用不执行不加载断言与开关切换用例。账本/MVP 四件任务设计/分期/ADR 不动（§6 网关接线同步会话指称；触发配置 prompt 字段按 v3 改极简指令，任务全文移入技能 references）。实现载体：`@sparkelf/dsh-knowledge-base`（记忆/守护/账本存储）+ `@sparkelf/dsh-system-patrol`（巡检馈送）+ `@sparkelf/dsh-bot-agent`（preset 处置规则，源在底座仓 `packages/plus/bot-agent`）+ DSH 核心 schedule/genui 与守护投递机制（复用，不改核心）。本文档中英双章按仓规同步维护；**执行产物单权威**：四件生产级 prompt 草稿、心跳任务提示词模板与附录 A 以中文为权威正文（JSON Schema 代码语言中立，两章共享），英文章节镜像全部设计合同。附录 A 为用户输入逐字全文（输入权威，不翻译）。
+设计状态：草稿 v5 送审（lead 派工 proactive-agent-design，tree-0a27e34035874f95；本轮文档-only，不实施；v2/v3/v4 同轮落实，v5 另轮）。v2 修订（用户澄清初步架构）：双会话角色（后台心跳会话=执行体+账本持有者 / 超级助手会话=用户面处置）+ 投递链（复用现成守护投递机制，send+回读确认，禁自造通道）+ preset 总纲改为「收到心跳投递后的处置规则」+ 心跳会话任务提示词模板 + 验收增补（投递回读实锤、处置三档用例）。v3 修订（用户再修）：统一技能 proactive-agent（SKILL.md=角色+总纲+任务索引+静默门控；references 每任务生产级 prompt+Schema 按需加载）+ schedule.prompt 极简一句短指令（禁塞任务全文）+ 心跳未压缩技能常驻不重复加载/压缩后按需重载 + 验收加二次心跳不重复加载断言与 token 计量对照 + 事件类共用同技能任务库。v4 修订（用户再修）：能力≠启用（SKILL.md 索引列全 26 任务标 enabled/disabled；启用清单唯一配置位=settings namespace proactive-agent.enabledTasks，默认 MVP 四件启用其余关；设置页开关为设计节，实施另批或随 M 模块披露）+ 心跳只执行启用任务（未启用不执行不加载其 reference）+ references 按 8 大类分文件夹 + 启用变更下次心跳生效（无需重启）并记审计 + 验收加未启用不执行不加载断言与开关切换用例。v5 修订（用户令：26 任务卡太简单）：26 件能力逐件全文落 `docs/design/proactive-agent/`（SKILL.md 索引列全 26 件标 enabled/disabled + references/tasks/ 8 类文件夹×26 份，每份=5 段式生产级 prompt 全文+输入输出 Schema+触发配置+账本字段+网关接线+启用默认值+验收判据；MVP 四件沿用现稿，其余 22 件新写，外部依赖件写明依赖缺失 NO_ACTION 降级）+ 汇总索引 `docs/design/proactive-agent-task-prompts.md`；doc-only 镜像不挂载，实施轮 M2/M3 移入真实技能目录。账本/MVP 四件任务设计/分期/ADR 不动（§6 网关接线同步会话指称；触发配置 prompt 字段按 v3 改极简指令，任务全文移入技能 references）。实现载体：`@sparkelf/dsh-knowledge-base`（记忆/守护/账本存储）+ `@sparkelf/dsh-system-patrol`（巡检馈送）+ `@sparkelf/dsh-bot-agent`（preset 处置规则，源在底座仓 `packages/plus/bot-agent`）+ DSH 核心 schedule/genui 与守护投递机制（复用，不改核心）。本文档中英双章按仓规同步维护；**执行产物单权威**：四件生产级 prompt 草稿、心跳任务提示词模板与附录 A 以中文为权威正文（JSON Schema 代码语言中立，两章共享），英文章节镜像全部设计合同。附录 A 为用户输入逐字全文（输入权威，不翻译）。
 
 ## 中文
 
@@ -93,6 +93,8 @@ proactive-agent/
 
 **能力≠启用（v4）**：技能索引列全 26 任务=能力清单，逐件标 enabled/disabled；**启用清单唯一配置位=settings namespace `proactive-agent.enabledTasks`**（默认 MVP 四件 1/2/14/20 启用，其余 22 件关）。设置页开关为设计节（UI 落点实施另批或随 M2/M3 模块披露，本轮不实施）。心跳只执行启用任务：任务选择先过滤 enabledTasks，**未启用任务不执行、不加载其 reference**。**启用变更生效时机=下次心跳**（短指令到点读最新配置，无需重启）；启用变更写审计（沿用现审计链，记变更前后清单与操作者）。
 
+**全文落点（v5，doc-only）**：上述技能目录的 26 份任务文件与 SKILL.md 索引已逐件全文落于本仓 `docs/design/proactive-agent/`（镜像技能布局，references/tasks/ 按 8 大类分文件夹），汇总索引见 [proactive-agent-task-prompts.md](proactive-agent-task-prompts.md)；本轮不挂载、不生效（docs/ 不在技能扫描根），实施轮（M2/M3）移入真实技能目录。
+
 ### 4. 静默门控判据（最关键，按序判定）
 
 | 序 | 判据 | 判定来源 | 命中结果 |
@@ -127,7 +129,7 @@ proactive-agent/
 
 ### 6. MVP 四件（生产级 prompt 草稿 + 输入输出 Schema + 触发配置 + 账本字段 + 网关接线）
 
-落点（v3/v4）：以下四件草稿的 prompt+Schema 即统一技能 proactive-agent `references/tasks/01-commitment/01-promise-extract.md` / `01-commitment/02-promise-due.md` / `04-external-monitor/14-morning-digest.md` / `06-memory-evolution/20-friction-mining.md` 的文件内容（§3，按 8 大类分文件夹），仅启用任务按需加载；触发配置 `schedule.prompt` 一律为极简短指令，任务全文不进 schedule。
+落点（v3/v4）：以下四件草稿的 prompt+Schema 即统一技能 proactive-agent `references/tasks/01-commitment/01-promise-extract.md` / `01-commitment/02-promise-due.md` / `04-external-monitor/14-morning-digest.md` / `06-memory-evolution/20-friction-mining.md` 的文件内容（§3，按 8 大类分文件夹），仅启用任务按需加载；触发配置 `schedule.prompt` 一律为极简短指令，任务全文不进 schedule。四件全文见 [01-promise-extract.md](proactive-agent/references/tasks/01-commitment/01-promise-extract.md)、[02-promise-due.md](proactive-agent/references/tasks/01-commitment/02-promise-due.md)、[14-morning-digest.md](proactive-agent/references/tasks/04-external-monitor/14-morning-digest.md)、[20-friction-mining.md](proactive-agent/references/tasks/06-memory-evolution/20-friction-mining.md)（v5 已落）。
 
 #### 6.0 账本 Schema（三表，个人 scope，唯一 owner=knowledge-base 个人记忆 SQLite）
 
@@ -447,6 +449,8 @@ Delivery target: the MVP four use `target=new_once` → the same **background he
 
 **Capability ≠ enablement (v4)**: the skill index listing all 26 tasks is the capability catalog, each marked enabled/disabled; **the sole enable-list config slot = the settings namespace `proactive-agent.enabledTasks`** (default: the MVP four 1/2/14/20 enabled, the other 22 disabled). The settings-page switch is a design section (its UI landing ships in a separate batch or with the M2/M3 modules, disclosed there; not implemented this round). The heartbeat executes enabled tasks only: task selection filters by enabledTasks first — **disabled tasks are never executed and their references never load**. **Enable changes take effect at the next heartbeat** (the short instruction reads the latest config on arrival; no restart); enable changes are audited through the existing audit chain (before/after lists and actor recorded).
 
+**Full-text placement (v5, doc-only)**: all 26 task files and the SKILL.md index of the skill directory above are written out in full under this repo's `docs/design/proactive-agent/` (mirroring the skill layout, references/tasks/ in the 8 category folders); the overview index is [proactive-agent-task-prompts.md](proactive-agent-task-prompts.md). Nothing is mounted or active this round (docs/ is not a skill scan root); the implementation round (M2/M3) moves them into the real skill directory.
+
 ### 4. Silence gate criteria (most critical, evaluated in order)
 
 | # | Criterion | Evidence source | On hit |
@@ -481,7 +485,7 @@ Default cooldowns: reminders 24h; proposals 7d; digest once daily. The ledger (�
 
 ### 6. The MVP four (production prompt drafts + I/O schemas + trigger config + ledger fields + gateway wiring)
 
-The four production prompt drafts and their JSON Schemas in §6.0–6.4 (Chinese chapter) are the language-neutral/Chinese-authoritative execution artifacts, shared by this chapter; the contracts below mirror them. Placement (v3/v4): the four drafts' prompt+schema content lives in the unified proactive-agent skill's `references/tasks/01-commitment/01-promise-extract.md` / `01-commitment/02-promise-due.md` / `04-external-monitor/14-morning-digest.md` / `06-memory-evolution/20-friction-mining.md` (§3, the 8 category folders), loaded on demand for enabled tasks only; every trigger config's `schedule.prompt` is the minimal one-liner — full task text never enters schedule.
+The four production prompt drafts and their JSON Schemas in §6.0–6.4 (Chinese chapter) are the language-neutral/Chinese-authoritative execution artifacts, shared by this chapter; the contracts below mirror them. Placement (v3/v4): the four drafts' prompt+schema content lives in the unified proactive-agent skill's `references/tasks/01-commitment/01-promise-extract.md` / `01-commitment/02-promise-due.md` / `04-external-monitor/14-morning-digest.md` / `06-memory-evolution/20-friction-mining.md` (§3, the 8 category folders), loaded on demand for enabled tasks only; every trigger config's `schedule.prompt` is the minimal one-liner — full task text never enters schedule. Full texts (v5): [01-promise-extract.md](proactive-agent/references/tasks/01-commitment/01-promise-extract.md), [02-promise-due.md](proactive-agent/references/tasks/01-commitment/02-promise-due.md), [14-morning-digest.md](proactive-agent/references/tasks/04-external-monitor/14-morning-digest.md), [20-friction-mining.md](proactive-agent/references/tasks/06-memory-evolution/20-friction-mining.md).
 
 **§6.0 Ledger schema**: three tables in the personal memory SQLite, sole owner knowledge-base, `owner_id` isolation. `proactive_promises` (direction i_owe/owed_to_me, counterparty, content, due_at Unix-ms nullable, time_vague flag, UNIQUE(owner_id,dedupe_key), status open/done/cancelled/overdue, source_session/source_seq, resolved_at/resolved_evidence, last_reminded_at/reminder_count/cooldown_until); `proactive_state` (PK owner_id+task_key+subject_key; last_fired_at, cooldown_until, mute_until, resolved_evidence); `proactive_digest` (UNIQUE(owner_id,dedupe_key), payload_json, created_at, delivered_at). `dedupe_key` is the semantic merge key; vague time expressions ("Friday", "month end") never fabricate dates (`due_at=null`, `time_vague=1`).
 
