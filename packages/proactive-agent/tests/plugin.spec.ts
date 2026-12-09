@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { apply, type Config, type ToggleResult } from '../src/index.ts'
+import { apply, isSessionCwdConflict, type Config, type ToggleResult } from '../src/index.ts'
 import { ProactiveDirectory } from '../src/directory.ts'
 
 interface FakeTask {
@@ -386,6 +386,111 @@ describe('lazy host services (F1 regression)', () => {
       'proactive:heartbeat', 'proactive:friction', 'proactive:idle-planner', 'proactive:A2',
     ])
     expect(host.warns.some(entry => entry.message.includes('proactive:digest reconcile failed'))).toBe(true)
+  })
+})
+
+describe('cross-release resident replacement', () => {
+  const PROACTIVE_TITLES = ['proactive:heartbeat', 'proactive:digest', 'proactive:friction', 'proactive:idle-planner', 'proactive:A2']
+  const staleRows = (sessionId = 'session-old-release'): void => {
+    for (const title of PROACTIVE_TITLES) {
+      host.tasks.push({ id: `sch-${title}`, title, status: 'active', target: { kind: 'session', sessionId } })
+    }
+  }
+  // The real refusal: RemoteError session/conflict from ApiSessionCwdConflict.
+  const conflictCreate = (freshId = 'session-fresh-release'): void => {
+    host.sessionCreate.mockImplementation(async (request: { sessionId?: string; cwd?: string }) => {
+      if (request.sessionId === 'session-old-release') {
+        throw Object.assign(
+          new Error('session "session-old-release" belongs to "/root/.dsh/releases/plus/plus-183", not "/root/.dsh/releases/plus/plus-184"'),
+          { code: 'session/conflict' },
+        )
+      }
+      return { sessionId: request.sessionId ?? freshId }
+    })
+  }
+  const freshClaims = (): unknown[][] => host.sessionCreate.mock.calls.filter(([request]) => (request as { sessionId?: string }).sessionId === undefined)
+
+  it('boot: a stale cross-release reservation is abandoned, a fresh resident claimed, all five rows retargeted, old id archived in summary', async () => {
+    staleRows()
+    conflictCreate()
+    await mount()
+    expect(host.tasks).toHaveLength(5)
+    for (const task of host.tasks) expect(task.target).toEqual({ kind: 'session', sessionId: 'session-fresh-release' })
+    expect(service(host).heartbeatSessionId()).toBe('session-fresh-release')
+    // The fresh claim carries the current cwd and no stale sessionId.
+    expect(freshClaims()).toHaveLength(1)
+    expect(host.sessionCreate).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/workspace' }))
+    expect(host.warns.some(entry => entry.message.includes('claiming a fresh resident session'))).toBe(true)
+    // The replacement is persisted: old id archived (留档不删), refusal on disk.
+    const replacements = (await directory.listSummaries()).filter(record => record.meta.task === 'resident')
+    expect(replacements).toHaveLength(1)
+    const body = await readFile(directory.path(replacements[0].relPath), 'utf8')
+    expect(body).toContain('session-old-release')
+    expect(body).toContain('session-fresh-release')
+    expect(body).toContain('belongs to')
+    expect(body).toContain('留档不删')
+  })
+
+  it('ownership match reuses the resident: no fresh claim, no replacement summary, no retarget', async () => {
+    staleRows('session-mine')
+    conflictCreate()
+    await mount()
+    expect(host.tasks).toHaveLength(5)
+    for (const task of host.tasks) expect(task.target).toEqual({ kind: 'session', sessionId: 'session-mine' })
+    expect(service(host).heartbeatSessionId()).toBe('session-mine')
+    expect(freshClaims()).toHaveLength(0)
+    expect(host.schedule.edit).not.toHaveBeenCalled()
+    expect((await directory.listSummaries()).some(record => record.meta.task === 'resident')).toBe(false)
+  })
+
+  it('a failed retarget retry reuses the replacement instead of leaking another fresh session', async () => {
+    staleRows()
+    conflictCreate()
+    const edit = host.schedule.edit as ReturnType<typeof vi.fn>
+    const originalEdit = edit.getMockImplementation()!
+    let refusedOnce = false
+    edit.mockImplementation(async (request: { id: string; patch: { target?: { sessionId: string } } }) => {
+      if (!refusedOnce && request.id === 'sch-proactive:heartbeat' && request.patch.target !== undefined) {
+        refusedOnce = true
+        return { code: 'store_down' }
+      }
+      return originalEdit(request)
+    })
+    await mount()
+    // First pass claimed one fresh resident; the heartbeat retarget was refused.
+    expect(freshClaims()).toHaveLength(1)
+    await settle(2400)
+    expect(host.tasks).toHaveLength(5)
+    for (const task of host.tasks) expect(task.target).toEqual({ kind: 'session', sessionId: 'session-fresh-release' })
+    // The retry reused the remembered replacement — still exactly one fresh claim.
+    expect(freshClaims()).toHaveLength(1)
+  })
+
+  it('the off→on path replaces the stale resident the same way', async () => {
+    host.settingsValue.enabled = false
+    staleRows()
+    conflictCreate()
+    await mount()
+    expect(host.tasks.every(task => task.status === 'paused')).toBe(true)
+    host.settingsValue.enabled = true
+    host.fire('settings/document-updated', 'proactive', 2)
+    await settle()
+    expect(host.tasks).toHaveLength(5)
+    for (const task of host.tasks) {
+      expect(task.target).toEqual({ kind: 'session', sessionId: 'session-fresh-release' })
+      expect(task.status).toBe('active')
+    }
+    expect(service(host).heartbeatSessionId()).toBe('session-fresh-release')
+    expect((await directory.listSummaries()).some(record => record.meta.task === 'resident')).toBe(true)
+  })
+
+  it('isSessionCwdConflict recognizes the code and message shapes, not generic failures', () => {
+    expect(isSessionCwdConflict(Object.assign(new Error('x'), { code: 'session/conflict' }))).toBe(true)
+    expect(isSessionCwdConflict(new Error('session "s" belongs to "/a", not "/b"'))).toBe(true)
+    expect(isSessionCwdConflict(new Error('session "s" records no cwd and cannot be adopted for "/b"'))).toBe(true)
+    expect(isSessionCwdConflict(new Error('session store refused'))).toBe(false)
+    expect(isSessionCwdConflict(Object.assign(new Error('busy'), { code: 'session/agent-busy' }))).toBe(false)
+    expect(isSessionCwdConflict(undefined)).toBe(false)
   })
 })
 

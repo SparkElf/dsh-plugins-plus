@@ -202,6 +202,24 @@ describe('reconcile', () => {
       expect(task.target).toEqual({ kind: 'session', sessionId: 'session-effective' })
     }
   })
+
+  it('a replacement claim retargets all five persisted rows without creating duplicates (cross-release shape)', async () => {
+    const titles = ['proactive:heartbeat', 'proactive:digest', 'proactive:friction', 'proactive:idle-planner', 'proactive:A2']
+    const { face, tasks } = fakeSchedule(titles.map((title, index) => ({
+      id: `sch-${index}`, title, prompt: 'p', rrule: 'r', status: 'active' as const,
+      target: { kind: 'session', sessionId: 'session-old-release' },
+    })))
+    const result = await reconcileProactiveSchedules(deps(face, {
+      ensureSession: vi.fn(async () => 'session-fresh-release'),
+    }))
+    expect(result.heartbeatSessionId).toBe('session-fresh-release')
+    expect(result.created).toEqual([])
+    expect(result.retargeted).toHaveLength(5)
+    expect(result.failed).toEqual([])
+    for (const task of tasks) {
+      expect(task.target).toEqual({ kind: 'session', sessionId: 'session-fresh-release' })
+    }
+  })
 })
 
 describe('setProactiveSchedulesActive', () => {
