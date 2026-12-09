@@ -52,6 +52,7 @@ import {
   createToolDisclosure,
   type ToolDisclosureCoordinator,
 } from './toolDisclosure.ts'
+import { createDisclosureExemptions, declareToolVisibility } from './toolVisibility.ts'
 import {
   WorkflowPublishError,
   listApprovedWorkflows,
@@ -8296,6 +8297,10 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
   ctx.provide('memoryGuardianSessions', {
     listSessionIds: (): Promise<string[]> => guardianSessions.listSessionIds(),
   })
+  // Base-layer disclosure exemption seam: guardian sessions keep the full tool
+  // surface (memory writes need every tool). The coordinator consults this at
+  // agent/created; a failed query falls back to installing no mask.
+  ctx.provide('toolDisclosureExemptions', createDisclosureExemptions(() => guardianSessions.listSessionIds()))
   // The guardian is a DSH schedule `new_once` task: the schedule creates the
   // session on first delivery and reuses it afterwards, so session lifecycle,
   // restart recovery and delivery are owned by the schedule, not a custom timer.
@@ -8452,8 +8457,10 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
   // `toolDisclosure.ts` decides which groups exist for the current permission
   // context; `execute()` keeps only path-level data checks and the backend keeps
   // final authorization.
+  // Each definition also carries its `group`/`disclosure` visibility declaration
+  // (toolVisibility.ts) for the base-layer per-session schema coordinator.
   const disclosure = createToolDisclosure({
-    tools: [
+    tools: declareToolVisibility([
       workflowPublishTool,
       ...createKnowledgeFileTools(knowledgeToolHost),
       ...createKnowledgeGraphTools(graphToolHost),
@@ -8463,7 +8470,7 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
       ...createMemoryRecordTools(memoryRecordHost),
       ...createMemoryGovernanceTools(memoryGovernanceHost),
       ...createManagementTools(managementHost),
-    ],
+    ]),
     registry: { register: definition => host.tools.register(definition) },
     resolveContext: () => managementHost.context(),
     log: message => host.logger?.warn?.('knowledge-base: ' + message),

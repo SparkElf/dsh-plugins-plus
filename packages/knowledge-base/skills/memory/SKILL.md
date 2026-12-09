@@ -2,6 +2,11 @@
 name: memory
 summary: 个人记忆系统：守护会话、记忆抽取与 SOP 评估准则
 description: 个人记忆系统的统一入口。记忆守护会话、记忆抽取子代理、SOP 评估子代理，以及任何需要判断“什么值得长期记住、怎么合并纠偏、SOP 是否该晋升”的任务都先读本技能，再按角色加载 references 中的对应准则。召回反馈整理（reorg）、重归纳（re-induct）、遗忘候选评估（forget-candidate）、场景树层次整理与冲突待复核也走本技能：实证信号→整理优先→复发才候选，无硬阈值、不自动遗忘。
+sections:
+  - ref: references/guardian.md
+    tools: [mem-write]
+  - ref: references/reorg.md
+    tools: [mem-write]
 ---
 
 # Memory
@@ -25,6 +30,8 @@ description: 个人记忆系统的统一入口。记忆守护会话、记忆抽�
 | 记忆抽取子代理 | [references/extract.md](references/extract.md) | 五类候选 + 证据，不改写记忆 |
 | SOP 评估子代理 | [references/sop-evaluate.md](references/sop-evaluate.md) | 每份 SOP 的用量/效果判断与修订/晋升/保留/淘汰建议 |
 | 整理/重归纳/遗忘候选评估（守护 dream/idle 命中信号，或被派整理子代理） | [references/reorg.md](references/reorg.md) | 信号审计行 + 整理优先动作 + 复发证据对 + 候选登记（不执行） |
+
+加载参考用 `skill` 工具的 `ref` 参数（会同时解锁该参考绑定的工具组），如 `skill({ name: "memory", ref: "references/guardian.md" })`；若运行版本的 skill 工具尚无 ref 参数，直接 read 对应文件。
 
 守护会话派子代理时，明确告诉它读哪份参考；子代理不要把详细报告当成交付，只回一段结论，详细证据留在临时报告里由守护会话读取后删除。
 
