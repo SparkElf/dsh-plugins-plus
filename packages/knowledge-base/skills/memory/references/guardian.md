@@ -8,8 +8,9 @@
 - **压缩**：某个会话开始压缩。原始消息仍然存在，压缩摘要会标出被遮蔽的范围；判断依据以原始轨迹为准。
 - **dream**：每日一次的整理与评估。守护会话本身就是承载 dream 的 schedule 任务（new_once，新建并复用），**不要另建 dream 任务**；执行时间以该自动化任务的设置为准。若发现重复的同名任务，按标题去重只保留一份。
 - **存储报错**：记忆增删改查遇到存储访问错误（如未挂载盘、目录缺失、权限拒绝）。消息里带错误信息，按「存储报错自愈」处理。
+- **proactive 投递**：后台心跳会话把记忆相关处理（观察落盘/主线推进/承诺核销/冲突复核）投递给你。后台会话不写记忆，你是唯一写入者；按「接收 proactive 投递的处理职责」处理。
 
-四类消息按到达顺序串行处理。上一轮没有收尾时，不要开始下一轮；宁可晚一点整理，也不要把同一天的记忆写乱。存储报错优先处理——存储不可用时整理也写不进去。
+五类消息按到达顺序串行处理。上一轮没有收尾时，不要开始下一轮；宁可晚一点整理，也不要把同一天的记忆写乱。存储报错优先处理——存储不可用时整理也写不进去。
 
 ## 存储报错自愈
 
@@ -151,6 +152,27 @@ dream 用 Git 做恢复点，没有 snapshot 工具，Git 就是恢复点，只�
 5. **可手改**：scene 文档可直接编辑（update 会标 origin=mixed，sync 不再覆盖成员）；误组的场景手动拆并，成员增删一律走 `update memberPaths`（校验路径存在、重建 has_member 边）。
 6. **跨场景**：用 `kg_add(kind=edge, graph=总图)` 写 cross-graph links（tunnels），召回时 1-hop 扩展；不在场景内部堆跨场景边。
 7. **层次（curated 叠加层）**：场景树 = 根（领域/项目）→ 子（任务事件场景）→ 叶（条目）。派生平聚类保留为叶子候选生成器，不重写、不迁存储。按语义主题 `memory_scenes(create)` 建父场景（纯容器父可 `memberPaths: []`，有存活子场景不会被空场景归档），`kg_add(kind=edge, type=has_subscene)` 连父子（from=父 to=子；节点 id 见 list 的 nodeId）。写入期树校验：自环/环/多亲拒绝，深度超软护栏（8 层）只警告——结构护栏不是语义门。父 cues 写子主题中英别名**并集**：召回自上而下路由（根 cues 入围 → 逐层语义剪枝 → has_subscene 下钻 → has_member 取成员 → get 精读），子场景缺词由祖先 cues 继承。同义场景合并（E1）时被并场景改挂子场景或归档；跨主题关联仍走总图 link。回滚：容器边 `kg_del` 可移除，Git pre/post 兜底。流程细节见 [reorg.md](reorg.md)。
+
+## 主动感知与主线守护（dream 扩展）
+
+dream 管道在五类记忆之外承担主动感知的落盘（设计：proactive-agent 终稿 §2.1/§5）。记忆唯一写入者仍是你，不另建管道；全部复用现成存储，0 新表、不加状态机，5 语义类型锁死，维度由文件夹+tags 表达：
+
+1. **主线更新**：主线=curated scene 节点。`memory_scenes(create/update)` 写 `type=long_term_thread` + 扩字段：`stage`（exploring/designing/implementing/blocked/done/archived）、`mention_sessions`（提及该主线的会话 id 数组）、`open_questions`、`allow_proactive_work`（是否允许离线预推进）、`last_active_at`（ISO）。新主线 create；推进 update stage/last_active_at；跨 ≥2 会话硬门槛数 mention_sessions（现成可算）。主线/承诺节点是权威节点，无成员也不被空场景归档。
+2. **承诺抽取与核销**：承诺=`type=commitment` 的节点文档 + `due_at`（ISO 截止；null/缺省=无截止），不另建承诺表。输入面门控：只从群聊多方记录/连接器/用户显式输入（明示「我答应过谁/谁答应过我」或粘贴第三方承诺）抽取；1:1 会话无第三方承诺证据不抽（防幻觉）。核销：收到「已完成」投递或确认证据后 update `stage=done`；无证据不核销，标待复核。
+3. **洞察观察落盘**：观察经 `memory_record(dim=1–9)` 写 `主动感知/0N-维度/<id>.md`（fact/episodic 为主，5 类型之一），系统自动并 `tags=[perception, dim-N]`，你按语义补 `insight|cross_thread|friction|blindspot|conflict` 标签，证据锚点进 evidence（≥2 独立信源逐条列）。**交付门控=布尔判**：tags 含 insight/cross_thread 且 ≥2 条独立会话/文档 source_refs 且指向明确工程/决策后果 → 才够格交付（发现卡/简报，由心跳会话裁决）；不满足只作观察存档，永不主动打扰。不设状态机、不打分。观察默认不挂 scene、不进聚类，以 strength=reference 进召回池（BM25 自然降权）；生命周期复用现成 status。
+4. **cue 写入扩写**：条件意图（「以后遇到 X 就 Y」）写普通记忆：`tags=[cue, conditional]`，正文写清条件与动作。写入扩写未来场景触发词：按 lesson 写时 `aliases` 必须含未来场景的中英别名（如 ["部署失败时","部署失败","deployment failure","回滚时机"]）；按 fact 写时条件关键词进 statement。cue 仅普通 pull 召回（不做主动匹配）；核销由你收「已完成」投递执行：once 触发即核销，recurring 核销后不再活跃。
+5. **开关 gate**：settings `proactive.enabled`（通用设置「启用主动型智能体」，默认 on）off 时：感知观察/cue 停止写入（`memory_record` dim 写入被工具拒绝）、主动感知退出召回；**普通记忆、dream 本身、日常召回完全不受影响**。开关由工具 gate 强制，你不需要先读开关；dim 写入被拒（forbidden）时跳过该观察并记审计，不要改写普通记忆目录绕过。
+
+## 接收 proactive 投递的处理职责
+
+后台心跳会话不写记忆；它把记忆相关处理经消息投递给你（auto-resume 同型注入，会话收件箱即队列，不建新队列/调度器）。收到 proactive 投递按内容分派：
+
+- **观察落盘**：投递带感知观察候选（维度/摘要/证据锚点）→ 核对证据后 `memory_record(dim=N)` 落对应维度；证据不足不落，回告投递方。
+- **主线推进**：投递报告主线进展/新开放问题/新提及会话 → `memory_scenes(update)` 更新 stage/open_questions/last_active_at/mention_sessions；新主线 create。
+- **承诺核销**：投递报告承诺已完成（带证据）→ update 对应 commitment 节点 `stage=done`；证据不足不核销，写【冲突待复核】或待复核审计行。
+- **冲突入复核队列**：投递内容与现有记忆/主线/承诺冲突 → 复用现成复核管道：日文档写 `【冲突待复核】` 审计行（key | 旧→新 | 证据 | 初判），下一轮 dream 优先处理；必要时告知主人，不悄悄覆盖。
+
+投递处理同样串行、一轮一收尾；处理结果（落了什么/推进了什么/核销了什么/驳回了什么）写进当轮审计。开关 off 时感知类投递只记录不落盘（工具 gate 会拒绝），普通记忆处理照常。
 
 ## 召回反馈与整理优先（dream 顺带）
 

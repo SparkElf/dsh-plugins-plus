@@ -38,7 +38,7 @@ import {
 import { cosineSimilarity, ensureVectorSchema, unpackVector, vectorCandidates } from './vectorIndex.ts'
 import { MEMORY_ENTRY_MARKER, normalizeMemoryType, parseMemoryEntries, type AnyMemoryEntry } from './memoryTypes.ts'
 import { memoryEntrySearchText, memoryEntrySummary, memoryEntryTitle } from './memoryDisplay.ts'
-import { MEMORY_FACT_FILE, MEMORY_PITFALL_FILE, MEMORY_PREFERENCE_FILE, MEMORY_SOURCES_MARKER, PERSONAL_MEMORY_FOLDER } from './memoryStore.ts'
+import { MEMORY_FACT_FILE, MEMORY_PITFALL_FILE, MEMORY_PREFERENCE_FILE, MEMORY_SOURCES_MARKER, PERSONAL_MEMORY_FOLDER, isPerEntryPath } from './memoryStore.ts'
 
 /** Prefix used for the sidecar directory when no explicit index dir is configured. */
 export const DEFAULT_INDEX_DIR = '/nas/kb/index'
@@ -1491,9 +1491,10 @@ async function syncIndexUnlocked(options: {
     for (const file of files) {
       if (!isMemoryDocPath(file.relPath)) continue
       const at = file.relPath.indexOf(PERSONAL_MEMORY_FOLDER + '/')
-      const segs = file.relPath.slice(at + PERSONAL_MEMORY_FOLDER.length + 1).split('/')
-      if (segs.length === 2 && (segs[0] === 'preference' || segs[0] === 'lesson' || segs[0] === 'pitfall' || segs[0] === 'fact') && segs[1]!.endsWith('.md')) {
-        perEntryIds.add(segs[1]!.slice(0, -3))
+      const inner = file.relPath.slice(at + PERSONAL_MEMORY_FOLDER.length + 1)
+      // 两段类型目录 + 三段主动感知目录（isPerEntryPath 单一谓词）都是 per-entry 权威。
+      if (isPerEntryPath(inner)) {
+        perEntryIds.add(inner.slice(inner.lastIndexOf('/') + 1, -3))
       }
     }
     const deleteMetaByDoc = db.prepare('DELETE FROM kb_memory_meta WHERE doc_id = ?')
@@ -2283,6 +2284,10 @@ export async function searchMemoryIndex(options: {
   query: string
   ownerId: string
   topK: number
+  /** 索引相对全路径 GLOB（OR 命中集）；缺省不限制。 */
+  includeGlobs?: readonly string[]
+  /** 索引相对全路径 GLOB（排除集）；优先于 include。 */
+  excludeGlobs?: readonly string[]
 }): Promise<{ hits: MemoryFtsHit[]; relaxed: boolean; queries: string[] }> {
   return withIndexLock(() => withBusyRetry(() => searchMemoryIndexUnlocked(options)))
 }
@@ -2292,11 +2297,19 @@ async function searchMemoryIndexUnlocked(options: {
   query: string
   ownerId: string
   topK: number
+  includeGlobs?: readonly string[]
+  excludeGlobs?: readonly string[]
 }): Promise<{ hits: MemoryFtsHit[]; relaxed: boolean; queries: string[] }> {
   const query = options.query.trim()
   if (query === '') return { hits: [], relaxed: false, queries: [] }
   const topK = Math.max(1, Math.min(200, Math.trunc(options.topK)))
   const candidateWindow = topK * 4
+  // 三参预过滤：exclude 优先于 include（同时命中=排除）；GLOB 参数化，无注入面。
+  const includeGlobs = options.includeGlobs ?? []
+  const excludeGlobs = options.excludeGlobs ?? []
+  const includeClause = includeGlobs.length === 0 ? '' : ` AND (${includeGlobs.map(() => 'm.path GLOB ?').join(' OR ')})`
+  const excludeClause = excludeGlobs.length === 0 ? '' : ` AND NOT (${excludeGlobs.map(() => 'm.path GLOB ?').join(' OR ')})`
+  const globParams = [...includeGlobs, ...excludeGlobs]
   const db = new DatabaseSync(options.indexPath)
   try {
     ensureSchema(db)
@@ -2310,7 +2323,7 @@ async function searchMemoryIndexUnlocked(options: {
       JOIN kb_chunks c ON c.id = kb_chunks_fts.rowid
       JOIN kb_memory_meta m ON m.chunk_id = c.id
       WHERE kb_chunks_fts MATCH ? AND m.owner_id = ? AND m.privacy IN ('normal', 'private')
-        AND m.status = 'active'
+        AND m.status = 'active'${includeClause}${excludeClause}
       ORDER BY score ASC
       LIMIT ?
     `
@@ -2320,13 +2333,13 @@ async function searchMemoryIndexUnlocked(options: {
              0 AS score, substr(c.content, 1, 240) AS snippet
       FROM kb_chunks c JOIN kb_memory_meta m ON m.chunk_id = c.id
       WHERE c.content LIKE ? AND m.owner_id = ? AND m.privacy IN ('normal', 'private')
-        AND m.status = 'active'
+        AND m.status = 'active'${includeClause}${excludeClause}
       LIMIT ?
-    `).all('%' + term + '%', options.ownerId, candidateWindow) as Row[]
+    `).all('%' + term + '%', options.ownerId, ...globParams, candidateWindow) as Row[]
     const runTerm = (term: string): Row[] => {
       if ([...term].length < 3) return likeFallback(term)
       try {
-        return db.prepare(sql).all('"' + term.replace(/"/gu, '""') + '"', options.ownerId, candidateWindow) as Row[]
+        return db.prepare(sql).all('"' + term.replace(/"/gu, '""') + '"', options.ownerId, ...globParams, candidateWindow) as Row[]
       } catch {
         return likeFallback(term)
       }

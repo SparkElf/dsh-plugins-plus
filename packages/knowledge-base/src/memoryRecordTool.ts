@@ -22,9 +22,10 @@ import {
   MemoryStore,
   MEMORY_SOP_DIR,
   entryIsActive,
+  isPerceptionPath,
   type MemoryIndex,
 } from './memoryStore.ts'
-import type { MemoryGraphWriter } from './memoryGraphWriter.ts'
+import type { MemoryGraphWriter, SceneThreadFields } from './memoryGraphWriter.ts'
 import type { AnyMemoryEntry, MemoryEntryInput, MemoryEntryStatus, MemoryOrigin, Privacy, Sop, SopStatus } from './memoryTypes.ts'
 import { memoryEntryFallbackTitle, memoryEntryTitle, renderMemoryEntryBody } from './memoryDisplay.ts'
 import { promoteSopToSkill, deleteSopAfterPromotion } from './memorySkillPromotion.ts'
@@ -48,6 +49,11 @@ export interface MemoryRecordToolHost {
   skillsRootFor(userId: string): Promise<string>
   /** Whether personal memory is enabled; paused refuses writes. */
   isEnabled?(userId: string): Promise<boolean> | boolean
+  /**
+   * 主动型智能体总开关（settings key `proactive.enabled`）。off 时主动感知观察
+   * 停止写入（普通记忆/守护 dream 不受影响）；缺省按 true。
+   */
+  isProactiveEnabled?(userId: string): Promise<boolean> | boolean
   /** 治理权威索引库路径；memory_migrate 顺带把治理计数从 JSON 迁到 SQLite。 */
   governanceIndexPath?: string
   /** `<usersRoot>`，治理 JSON 兼容回退根（memory_migrate 读取旧计数）。 */
@@ -224,6 +230,22 @@ function inputFromArgs(args: Record<string, unknown>): MemoryEntryInput {
   throw new KnowledgeToolError('invalid', 'type must be preference, lesson, episodic, fact or sop')
 }
 
+/**
+ * 从 memory_scenes 入参提取主线/承诺 frontmatter 扩字段（设计 §5.2）。
+ * 只收存在字段；枚举/时间合法性由 writer 单点校验（真实边界唯一 owner）。
+ */
+function threadFieldsFromArgs(args: Record<string, unknown>): SceneThreadFields {
+  return {
+    ...(typeof args.type === 'string' ? { type: args.type as SceneThreadFields['type'] } : {}),
+    ...(typeof args.stage === 'string' ? { stage: args.stage as SceneThreadFields['stage'] } : {}),
+    ...(args.due_at === null ? { due_at: null } : typeof args.due_at === 'string' ? { due_at: args.due_at } : {}),
+    ...(typeof args.allow_proactive_work === 'boolean' ? { allow_proactive_work: args.allow_proactive_work } : {}),
+    ...(Array.isArray(args.mention_sessions) ? { mention_sessions: args.mention_sessions.map(value => String(value)) } : {}),
+    ...(Array.isArray(args.open_questions) ? { open_questions: args.open_questions.map(value => String(value)) } : {}),
+    ...(typeof args.last_active_at === 'string' ? { last_active_at: args.last_active_at } : {}),
+  }
+}
+
 /** Build the two guardian write tools. */
 export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinition[] {
   return [
@@ -240,10 +262,13 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
         + 'A fact conflict (a different statement replaced the same fact key without an explicit supersede) returns '
         + 'conflict:true plus a conflictReview hint: register a 【冲突待复核】 day-doc audit row (key | old→new | evidence | verdict); '
         + 'the next dream processes pending-review rows first. Reorg/forget pipeline: see the memory skill references/reorg.md — '
-        + 'signals trigger reorg first; a forget candidate needs the before/after recurrence evidence pair and user approval, never auto-executes.',
+        + 'signals trigger reorg first; a forget candidate needs the before/after recurrence evidence pair and user approval, never auto-executes. '
+        + 'dim=1–9 writes the entry as a proactive-perception observation under 主动感知/0N-*/ (fact/episodic/lesson/preference; '
+        + 'tags auto-union [perception, dim-N]; append-only, semantic dedupe is the guardian\'s job); requires proactive.enabled=true.',
       parameters: {
         type: { type: 'string', required: true, description: 'preference | lesson | episodic | fact | sop' },
         action: { type: 'string', description: 'For sop: create (default), update or delete.' },
+        dim: { type: 'number', description: 'Perception dimension 1–9: place this entry under 主动感知/0N-*/ as an observation (not sop). Tags [perception, dim-N] are added automatically; add insight|cross_thread|friction|blindspot|conflict yourself.' },
         topic: { type: 'string', description: 'Preference topic (merge key).' },
         value: { type: 'string', description: 'Preference value.' },
         errorSignature: { type: 'string', description: 'Lesson dedupe key.' },
@@ -285,6 +310,21 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
           const store = await host.storeFor(caller.userId)
           const writer = await host.graphWriterFor(caller.userId)
           const type = String(args.type ?? '')
+          // 主动感知观察落盘（dim 1–9）：总开关 off 时停写；普通记忆写入不经此分支。
+          if (args.dim !== undefined) {
+            const dim = args.dim
+            if (typeof dim !== 'number' || !Number.isInteger(dim) || dim < 1 || dim > 9) {
+              throw new KnowledgeToolError('invalid', 'dim must be an integer 1–9 (perception dimensions)')
+            }
+            if (host.isProactiveEnabled !== undefined && !await host.isProactiveEnabled(caller.userId)) {
+              throw new KnowledgeToolError('forbidden', 'proactive agent is disabled (proactive.enabled=false); perception observations are not written. Ordinary memory writes are unaffected.')
+            }
+            const base = inputFromArgs(args)
+            const input = { ...base, ...systemMetadata(base, exec) } as MemoryEntryInput
+            const written = await store.writePerceptionEntry(input, dim)
+            await writer.registerPath(written.path)
+            return asJson({ ok: true, ...written })
+          }
           if (type === 'sop' && args.action === 'delete') {
             const slug = String(args.slug ?? '')
             const deleted = await store.deleteSop(slug)
@@ -446,12 +486,23 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
         + 'with ancestor-cue inheritance. list/get expose parent/subscenes/nodeId. Derived flat clustering is unchanged (leaf candidate generator). '
         + 'Scenes are a derived view, not a second authority; cross-scene relations use the overview graph links (kg_add graph=总图). '
         + 'action=sync also returns reorgSignals: deterministic structural feedback signals (E4/E6/E8/E9/E10/E14) from existing fields — '
-        + 'register them as 【整理信号】 day-doc audit rows and reorganize FIRST (memory skill references/reorg.md); no signal auto-forgets.',
+        + 'register them as 【整理信号】 day-doc audit rows and reorganize FIRST (memory skill references/reorg.md); no signal auto-forgets. '
+        + 'MAINLINE/COMMITMENT nodes (design §5.2): create/update accept type=long_term_thread|commitment plus '
+        + 'stage/due_at/allow_proactive_work/mention_sessions/open_questions/last_active_at, persisted to the scene frontmatter; '
+        + 'such nodes are authoritative and survive the empty-scene archiving even without members. '
+        + 'Proactive-perception observations (主动感知/*) never join scene clustering and never count as unassigned.',
       parameters: {
         action: { type: 'string', description: 'sync (default) | list | get | create | update.' },
         sceneId: { type: 'string', description: 'Scene id for action=get/update; optional explicit id for action=create.' },
         title: { type: 'string', description: 'Scene title (create/update): one semantic topic — a project, domain or task event; pure memory-type labels are refused.' },
         cues: { type: 'string', description: 'New scene cues (update); include zh+en aliases/synonym trigger words.' },
+        type: { type: 'string', description: 'Thread node kind (create/update): long_term_thread (主线) | commitment (承诺). Omit for an ordinary topic scene.' },
+        stage: { type: 'string', description: 'Thread stage: exploring | designing | implementing | blocked | done | archived.' },
+        due_at: { type: 'string', description: 'Commitment deadline (ISO timestamp); omit when there is no deadline (long-term thread).' },
+        allow_proactive_work: { type: 'boolean', description: 'Whether offline proactive pre-work may advance this thread (default true when omitted).' },
+        mention_sessions: { type: 'array', items: { type: 'string' }, description: 'Session ids mentioning this thread; ≥2 distinct sessions is the hard gate for offline deep work.' },
+        open_questions: { type: 'array', items: { type: 'string' }, description: 'Open questions on this thread.' },
+        last_active_at: { type: 'string', description: 'Last activity timestamp (ISO) on this thread.' },
         memberPaths: {
           type: 'array',
           description: 'Member document paths relative to the memory root (create; update=semantic membership rewrite), e.g. ["lesson/mem-….md", "记忆日志/2026-12-01.md"].',
@@ -502,6 +553,13 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
               memberCount: scene.members.length,
               ...(scene.parent === undefined ? {} : { parent: scene.parent }),
               subscenes: scene.subscenes,
+              ...(scene.type === undefined ? {} : { type: scene.type }),
+              ...(scene.stage === undefined ? {} : { stage: scene.stage }),
+              ...(scene.due_at === undefined ? {} : { due_at: scene.due_at }),
+              ...(scene.allow_proactive_work === undefined ? {} : { allow_proactive_work: scene.allow_proactive_work }),
+              ...(scene.mention_sessions === undefined ? {} : { mention_sessions: scene.mention_sessions }),
+              ...(scene.open_questions === undefined ? {} : { open_questions: scene.open_questions }),
+              ...(scene.last_active_at === undefined ? {} : { last_active_at: scene.last_active_at }),
               members,
             })
           }
@@ -519,7 +577,7 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
             }
             const memberPaths = args.memberPaths.map(value => String(value))
             const sceneId = typeof args.sceneId === 'string' && args.sceneId.trim() !== '' ? args.sceneId.trim() : undefined
-            const result = await writer.createScene({ ...(sceneId === undefined ? {} : { id: sceneId }), title, cues, memberPaths })
+            const result = await writer.createScene({ ...(sceneId === undefined ? {} : { id: sceneId }), title, cues, memberPaths, ...threadFieldsFromArgs(args) })
             return asJson({ ok: true, action, ...result })
           }
           if (action === 'update') {
@@ -528,22 +586,26 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
             const title = typeof args.title === 'string' ? args.title : undefined
             const cues = typeof args.cues === 'string' ? args.cues : undefined
             const memberPaths = Array.isArray(args.memberPaths) ? args.memberPaths.map(value => String(value)) : undefined
-            if (title === undefined && cues === undefined && memberPaths === undefined) {
-              throw new KnowledgeToolError('invalid', 'action=update requires title, cues or memberPaths')
+            const thread = threadFieldsFromArgs(args)
+            if (title === undefined && cues === undefined && memberPaths === undefined && Object.keys(thread).length === 0) {
+              throw new KnowledgeToolError('invalid', 'action=update requires title, cues, memberPaths or a thread field (type/stage/due_at/allow_proactive_work/mention_sessions/open_questions/last_active_at)')
             }
             const result = await writer.updateScene(sceneId, {
               ...(title === undefined ? {} : { title }),
               ...(cues === undefined ? {} : { cues }),
               ...(memberPaths === undefined ? {} : { memberPaths }),
+              ...thread,
             })
             return asJson({ ok: true, action, sceneId, ...result })
           }
           if (action !== 'sync') throw new KnowledgeToolError('invalid', 'action must be sync, list, get, create or update')
           const listed = await store.listEntries()
+          // 主动感知观察不挂 scene 不进聚类，也不计未归属（设计 §5.1）：聚类输入先排除。
+          const clusterable = listed.filter(entry => !isPerceptionPath(entry.path))
           // Curated members already have a semantic home: derived drafts cluster
           // only the uncurated remainder, never re-list curated documents.
           const curated = await writer.curatedMemberPaths()
-          const clusters = clusterMemoryScenes(listed.filter(entry => !curated.has(entry.path)).map(entry => ({
+          const clusters = clusterMemoryScenes(clusterable.filter(entry => !curated.has(entry.path)).map(entry => ({
             id: entry.id,
             type: entry.type,
             path: entry.path,
@@ -562,7 +624,7 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
           // unassigned for the guardian's semantic merge.
           const scenesAfter = await writer.listScenes()
           const assigned = new Set(scenesAfter.flatMap(scene => scene.members))
-          const unassigned = listed.filter(entry => !assigned.has(entry.path))
+          const unassigned = clusterable.filter(entry => !assigned.has(entry.path))
           const unassignedPathList = [...new Set(unassigned.map(entry => entry.path))].sort()
           // Deterministic structural feedback signals from the SAME sync return
           // and scene listing (no new instrumentation): reorg-first, never forget.

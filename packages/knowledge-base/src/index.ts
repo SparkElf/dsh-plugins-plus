@@ -26,7 +26,7 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { appendFile, copyFile, link, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { constants as fsConstants, existsSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
@@ -109,7 +109,7 @@ import {
 import { applySummaryWriteback, summarySnapshotPathFor } from './summaryWriteback.ts'
 import { createMemoryTools, createMemoryContextAlias, type MemoryToolHost } from './memoryTools.ts'
 import { ensurePersonalMemoryGraph } from './memoryGraphBootstrap.ts'
-import { MemoryStore, PERSONAL_MEMORY_FOLDER } from './memoryStore.ts'
+import { MemoryStore, PERSONAL_MEMORY_FOLDER, isPerceptionPath } from './memoryStore.ts'
 import { memoryEntryTitle, renderMemoryEntryBody, type MemorySourcesLocale } from './memoryDisplay.ts'
 import { SqliteMemoryMetaStore } from './memoryMetaStore.ts'
 import { MemorySettingsStore } from './memorySettings.ts'
@@ -8040,6 +8040,21 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
     }
     return graphs
   }
+  /**
+   * 主动型智能体总开关读取（settings key `proactive.enabled`，由 @sparkelf/dsh-proactive-toggle
+   * 包声明，cordis entry id='proactive'）。调用时读最新值：settings 服务 describe() 找
+   * ns==='proactive' 的 descriptor → value.enabled；服务/命名空间缺席（未挂载）按默认 true。
+   * kb 侧只读不声明该 key；gate 仅作用于主动感知写入与召回，普通记忆不受影响。
+   */
+  const proactiveEnabled = (): boolean => {
+    const settings = (ctx as unknown as { get(name: string): unknown }).get('settings') as
+      | { describe(): Array<{ ns: string; value?: unknown }> }
+      | undefined
+    if (settings === undefined) return true
+    const descriptor = settings.describe().find(item => item.ns === 'proactive')
+    const value = (descriptor?.value as { enabled?: unknown } | undefined)?.enabled
+    return typeof value === 'boolean' ? value : true
+  }
   const memoryToolHost: MemoryToolHost = {
     resolveCaller: async () => {
       const caller = await managementHost.context()
@@ -8080,16 +8095,22 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
       return hasPermission(caller, 'kb:config:manage')
     },
     isMemoryEnabled: async viewer => memorySettings.isEnabled(viewer.userId),
+    isProactiveEnabled: () => proactiveEnabled(),
     // query 召回：先增量同步索引（让新写入的记忆 entry 可检索），再走与 kb_search
     // 同套的 FTS/BM25，只在调用者自己的记忆 entry 上检索，返回按相关性排序的 entry id。
-    searchPersonalMemory: async (_memoryRoot, query) => {
+    // 三参 GLOB 是记忆根相对路径：映射成索引相对全路径后由 SQL 侧 path GLOB 预过滤。
+    searchPersonalMemory: async (memoryRoot, query, filters) => {
       await syncKnowledgeIndex()
       const caller = await managementHost.context()
+      const prefix = relative(localConfig(config).actualRoot, memoryRoot).split(sep).join('/')
+      const prefixGlob = (glob: string): string => `${prefix}/${glob}`
       const result = await searchMemoryIndex({
         indexPath: knowledgeIndexPath(),
         query,
         ownerId: caller.userId,
         topK: 200,
+        ...(filters?.includeGlobs === undefined || filters.includeGlobs.length === 0 ? {} : { includeGlobs: filters.includeGlobs.map(prefixGlob) }),
+        ...(filters?.excludeGlobs === undefined || filters.excludeGlobs.length === 0 ? {} : { excludeGlobs: filters.excludeGlobs.map(prefixGlob) }),
       })
       return result.hits.map(hit => hit.entryId)
     },
@@ -8382,6 +8403,7 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
     graphWriterFor,
     skillsRootFor: async () => memorySkillsRoot,
     isEnabled: async userId => memorySettings.isEnabled(userId),
+    isProactiveEnabled: () => proactiveEnabled(),
     governanceIndexPath: knowledgeIndexPath(),
     usersRoot: memoryUsersRoot,
     // AGENTS.md curation is a personal-deployment channel; team scopes keep
@@ -8471,8 +8493,9 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
         const listed = await memoryStoreFor(userId).listEntries()
         // Curated members already have a semantic home: derived drafts cluster
         // only the uncurated remainder, never re-list curated documents.
+        // 主动感知观察不挂 scene 不进聚类（设计 §5.1），聚类输入先排除。
         const curated = await writer.curatedMemberPaths()
-        const clusters = clusterMemoryScenes(listed.filter(entry => !curated.has(entry.path)).map(entry => ({
+        const clusters = clusterMemoryScenes(listed.filter(entry => !curated.has(entry.path) && !isPerceptionPath(entry.path)).map(entry => ({
           id: entry.id,
           type: entry.type,
           path: entry.path,

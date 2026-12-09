@@ -57,6 +57,7 @@ import {
   MEMORY_LOG_DIR,
   MEMORY_PITFALL_FILE,
   MEMORY_PREFERENCE_FILE,
+  MEMORY_PERCEPTION_DIR,
   MEMORY_SOP_DIR,
   MEMORY_ENTRY_DIRS,
   PERSONAL_MEMORY_FOLDER,
@@ -90,6 +91,61 @@ export interface MemorySceneSpec {
   /** Member document paths relative to the memory root. */
   memberPaths: string[]
 }
+
+/**
+ * 主线/承诺节点 frontmatter 扩字段（设计 §5.2）：type 取 long_term_thread|commitment
+ * （图节点类型枚举随之扩展），其余字段承载阶段/截止/主动权限/提及会话/开放问题/活跃时间。
+ * 承诺=type=commitment 的节点文档 + due_at，不另建表；主线/承诺节点豁免空场景自动归档。
+ */
+export interface SceneThreadFields {
+  type?: 'long_term_thread' | 'commitment'
+  stage?: 'exploring' | 'designing' | 'implementing' | 'blocked' | 'done' | 'archived'
+  /** ISO 截止时间；null/缺省=无截止（长期主线）。序列化时 null 落为缺省（YAML 无 null 标量）。 */
+  due_at?: string | null
+  allow_proactive_work?: boolean
+  mention_sessions?: string[]
+  open_questions?: string[]
+  last_active_at?: string
+}
+
+const THREAD_TYPES: readonly NonNullable<SceneThreadFields['type']>[] = ['long_term_thread', 'commitment']
+const THREAD_STAGES: readonly NonNullable<SceneThreadFields['stage']>[] = ['exploring', 'designing', 'implementing', 'blocked', 'done', 'archived']
+
+/** 线程扩字段 → frontmatter 记录；枚举/时间合法性单点校验（工具入参真实边界）。 */
+function threadFrontFields(fields: SceneThreadFields): YamlRecord {
+  const out: YamlRecord = {}
+  if (fields.type !== undefined) {
+    if (!THREAD_TYPES.includes(fields.type)) {
+      throw new MemoryGraphWriterError('invalid-option', `thread type must be long_term_thread or commitment, got ${JSON.stringify(fields.type)}`)
+    }
+    out.type = fields.type
+  }
+  if (fields.stage !== undefined) {
+    if (!THREAD_STAGES.includes(fields.stage)) {
+      throw new MemoryGraphWriterError('invalid-option', `thread stage must be one of ${THREAD_STAGES.join(', ')}, got ${JSON.stringify(fields.stage)}`)
+    }
+    out.stage = fields.stage
+  }
+  if (fields.due_at !== undefined && fields.due_at !== null) {
+    if (!Number.isFinite(Date.parse(fields.due_at))) {
+      throw new MemoryGraphWriterError('invalid-option', `due_at must be an ISO timestamp or null, got ${JSON.stringify(fields.due_at)}`)
+    }
+    out.due_at = fields.due_at
+  }
+  if (fields.allow_proactive_work !== undefined) out.allow_proactive_work = fields.allow_proactive_work
+  if (fields.mention_sessions !== undefined) out.mention_sessions = fields.mention_sessions
+  if (fields.open_questions !== undefined) out.open_questions = fields.open_questions
+  if (fields.last_active_at !== undefined) {
+    if (!Number.isFinite(Date.parse(fields.last_active_at))) {
+      throw new MemoryGraphWriterError('invalid-option', `last_active_at must be an ISO timestamp, got ${JSON.stringify(fields.last_active_at)}`)
+    }
+    out.last_active_at = fields.last_active_at
+  }
+  return out
+}
+
+/** frontmatter 是否标记为主线/承诺节点（空场景归档豁免判据）。 */
+const isThreadFront = (front: YamlRecord): boolean => front.type === 'long_term_thread' || front.type === 'commitment'
 
 /** One scene document as the sync reads it (front matter + body). */
 interface SceneDocument {
@@ -537,7 +593,8 @@ export class MemoryGraphWriter {
     while (cascadeChanged) {
       cascadeChanged = false
       for (const doc of curatedDocs) {
-        if (doc.archived || willArchive.has(doc.id)) continue
+        // 主线/承诺节点是权威节点不是派生簇：无成员也存活（承诺核销前不归档）。
+        if (doc.archived || willArchive.has(doc.id) || isThreadFront(doc.front)) continue
         if ((resolvableByDoc.get(doc.id) ?? []).length > 0) continue
         const hasLiveChild = childSceneIds(doc.id).some(childId => {
           const childDoc = existing.get(childId)
@@ -575,7 +632,7 @@ export class MemoryGraphWriter {
    * with live sub-scene children is not "empty" and survives the sync's
    * empty-scene archiving.
    */
-  async createScene(spec: { id?: string; title: string; cues: string; memberPaths: string[] }): Promise<{ id: string; path: string; members: number }> {
+  async createScene(spec: { id?: string; title: string; cues: string; memberPaths: string[] } & SceneThreadFields): Promise<{ id: string; path: string; members: number }> {
     const title = spec.title.trim()
     const cues = spec.cues.trim()
     if (title === '' || cues === '') {
@@ -620,6 +677,8 @@ export class MemoryGraphWriter {
       reviewStatus: 'draft',
       tags: ['scene'],
       sourceRefs: memberPaths.map(member => `${this.memoryRoot}/${member}`),
+      // 主线/承诺扩字段：type 覆盖默认 topic（图节点类型枚举已含这两个值）。
+      ...threadFrontFields(spec),
     }
     await writeFileAtomic(join(this.memoryPath, ...rel.split('/')), `---\n${stringifySimpleYaml(fields)}---\n\n${cues}\n`)
     const documents = await this.readSceneDocuments()
@@ -712,7 +771,7 @@ export class MemoryGraphWriter {
    * clears membership (the next sync archives the scene). Refining an archived
    * scene revives it (the archived mark is cleared).
    */
-  async updateScene(sceneId: string, patch: { title?: string; cues?: string; memberPaths?: string[] }): Promise<{ path: string; updated: boolean; members?: number }> {
+  async updateScene(sceneId: string, patch: { title?: string; cues?: string; memberPaths?: string[] } & SceneThreadFields): Promise<{ path: string; updated: boolean; members?: number }> {
     if (!isSafeMemorySlug(sceneId)) {
       throw new MemoryGraphWriterError('unsafe-path', `scene id is not a safe file name: ${JSON.stringify(sceneId)}`)
     }
@@ -753,6 +812,7 @@ export class MemoryGraphWriter {
       title,
       origin: 'mixed',
       internalizable: front.internalizable === true || front.internalizable === 'true',
+      ...threadFrontFields(patch),
       ...(memberPaths === undefined ? {} : { sourceRefs: memberPaths.map(member => `${this.memoryRoot}/${member}`) }),
     }
     if (fields.status === 'archived') delete fields.status
@@ -780,11 +840,21 @@ export class MemoryGraphWriter {
     parent?: string
     /** Direct sub-scene ids (`has_subscene` children), in manifest edge order. */
     subscenes: string[]
+    /** 主线/承诺扩字段（设计 §5.2）：仅 frontmatter 携带时返回。 */
+    type?: 'long_term_thread' | 'commitment'
+    stage?: string
+    due_at?: string
+    allow_proactive_work?: boolean
+    mention_sessions?: string[]
+    open_questions?: string[]
+    last_active_at?: string
   }>> {
     const manifest = await this.tryLoadManifest()
     const scenes: Array<{
       id: string; title: string; cues: string; origin: string; archived: boolean; members: string[]
       nodeId?: string; parent?: string; subscenes: string[]
+      type?: 'long_term_thread' | 'commitment'; stage?: string; due_at?: string
+      allow_proactive_work?: boolean; mention_sessions?: string[]; open_questions?: string[]; last_active_at?: string
     }> = []
     const directory = join(this.memoryPath, MEMORY_SCENES_DIR)
     let names: string[] = []
@@ -832,6 +902,14 @@ export class MemoryGraphWriter {
         ...(sceneNodeId === undefined ? {} : { nodeId: sceneNodeId }),
         ...(parentSceneId === undefined ? {} : { parent: parentSceneId }),
         subscenes: subsceneIds,
+        // parseSimpleYaml 标量读回字符串：布尔/数组按现成方言 coercion 还原。
+        ...(front.type === 'long_term_thread' || front.type === 'commitment' ? { type: front.type } : {}),
+        ...(typeof front.stage === 'string' ? { stage: front.stage } : {}),
+        ...(typeof front.due_at === 'string' ? { due_at: front.due_at } : {}),
+        ...(front.allow_proactive_work === undefined ? {} : { allow_proactive_work: front.allow_proactive_work === true || front.allow_proactive_work === 'true' }),
+        ...(Array.isArray(front.mention_sessions) ? { mention_sessions: front.mention_sessions as string[] } : {}),
+        ...(Array.isArray(front.open_questions) ? { open_questions: front.open_questions as string[] } : {}),
+        ...(typeof front.last_active_at === 'string' ? { last_active_at: front.last_active_at } : {}),
       })
     }
     return scenes
@@ -897,6 +975,28 @@ export class MemoryGraphWriter {
         if (!entry.isFile() || isEmptyDocument(entry.name)) continue
         if (folder === MEMORY_SOP_DIR && !isSafeMemorySlug(entry.name.slice(0, -3))) continue
         paths.push(`${this.memoryRoot}/${folder}/${entry.name}`)
+      }
+    }
+    // 主动感知观察目录（递归一层）与 per-entry 同样入图；不挂 scene（聚类侧排除）。
+    let perceptionDirs: string[] = []
+    try {
+      perceptionDirs = (await readdir(join(this.memoryPath, MEMORY_PERCEPTION_DIR), { withFileTypes: true }))
+        .filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
+    } catch (error) {
+      if (!isErrnoCode(error, 'ENOENT') && !isErrnoCode(error, 'ENOTDIR')) throw error
+    }
+    for (const dimDir of perceptionDirs) {
+      const rel = `${MEMORY_PERCEPTION_DIR}/${dimDir}`
+      let entries
+      try {
+        entries = await readdir(join(this.memoryPath, rel), { withFileTypes: true })
+      } catch (error) {
+        if (isErrnoCode(error, 'ENOENT') || isErrnoCode(error, 'ENOTDIR')) continue
+        throw error
+      }
+      for (const entry of entries) {
+        if (!entry.isFile() || isEmptyDocument(entry.name)) continue
+        paths.push(`${this.memoryRoot}/${rel}/${entry.name}`)
       }
     }
     return paths.sort()
