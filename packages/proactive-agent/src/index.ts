@@ -222,9 +222,13 @@ export function apply(ctx: Context, config: Config): void {
   /** Record one toggle change; the switch's own audit is written in both directions. */
   const writeToggleSummary = async (enabled: boolean, paused: string[], resumed: string[]): Promise<void> => {
     try {
+      // HHmmss suffix keeps same-day same-direction toggles distinct: a fixed
+      // on/off slug would overwrite the earlier file while the index appended a
+      // second row, losing audit history. Matches the toggle-ui fallback naming.
+      const stamp = new Date().toISOString().slice(11, 19).replace(/:/g, '')
       await directory.writeSummary({
         task: 'toggle',
-        slug: enabled ? 'on' : 'off',
+        slug: `${enabled ? 'on' : 'off'}-${stamp}`,
         received: `proactive.enabled → ${String(enabled)}`,
         did: enabled
           ? `恢复 proactive schedule ${resumed.length} 条，技能启用，恢复 proposals/summary 写入`
