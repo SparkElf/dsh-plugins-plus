@@ -1,0 +1,321 @@
+/**
+ * Plugin wiring: the enable-switch linkage (pause/resume + skill flag + write
+ * gating + toggle summary), the settings watch, tool gating, and the
+ * return-briefing trigger on the first user message after ≥6h silence.
+ */
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { apply, type Config, type ToggleResult } from '../src/index.ts'
+import { ProactiveDirectory } from '../src/directory.ts'
+
+interface FakeTask {
+  id: string
+  title: string
+  status: 'active' | 'paused'
+  target: { kind: string; sessionId?: string }
+}
+
+interface RegisteredTool {
+  name: string
+  execute: (args: Record<string, unknown>, exec?: { agent?: { id: string } }) => Promise<unknown>
+}
+
+interface RegisteredProvider {
+  name: string
+  list: () => Promise<Array<Record<string, unknown>>>
+  get: () => Promise<Record<string, unknown> & { content: string }>
+}
+
+function makeHost(settingsValue: { enabled: boolean }) {
+  const tasks: FakeTask[] = []
+  let nextId = 1
+  let nextSession = 1
+  const createSession = vi.fn(async () => ({}))
+  const followup = vi.fn()
+  const flush = vi.fn(async () => true)
+  const listeners = new Map<string, Array<(...args: unknown[]) => void>>()
+  const disposers: Array<() => void> = []
+  const tools: RegisteredTool[] = []
+  const providers: RegisteredProvider[] = []
+  const provided = new Map<string, unknown>()
+  const schedule = {
+    list: async () => ({ items: tasks.map(task => ({ ...task })) }),
+    create: vi.fn(async (request: { title: string; target: { kind: string; sessionId?: string } }) => {
+      const id = `sch-${nextId++}`
+      const target = request.target.kind === 'new_once'
+        ? { kind: 'new_once', sessionId: `session-heartbeat-${nextSession++}` }
+        : { kind: 'session', sessionId: request.target.sessionId }
+      tasks.push({ id, title: request.title, status: 'active', target })
+      return { id, target }
+    }),
+    edit: vi.fn(async (request: { id: string; patch: { active?: boolean; target?: { kind: string; sessionId: string } } }) => {
+      const task = tasks.find(candidate => candidate.id === request.id)
+      if (task === undefined) return { code: 'schedule_not_found' }
+      if (request.patch.active !== undefined) task.status = request.patch.active ? 'active' : 'paused'
+      if (request.patch.target !== undefined) task.target = { ...request.patch.target }
+      return { id: task.id }
+    }),
+  }
+  const ctx = {
+    get(name: string): unknown {
+      switch (name) {
+        case 'schedule': return schedule
+        case 'sessionController':
+          return {
+            createSession,
+            resolveAgent: async () => ({ agent: { status: 'idle', followup, session: { id: 'target' } } }),
+          }
+        case 'agents':
+          return { get: () => undefined, withoutInitiator: <T,>(operation: () => T): T => operation() }
+        case 'sessions': return { flush }
+        case 'settings': return { describe: () => [{ ns: 'proactive', value: { ...settingsValue } }] }
+        case 'agentPresets': return { composedPreset: () => 'standard' }
+        default: return undefined
+      }
+    },
+    on(name: string, fn: (...args: unknown[]) => void) {
+      const list = listeners.get(name) ?? []
+      list.push(fn)
+      listeners.set(name, list)
+      return () => { listeners.set(name, (listeners.get(name) ?? []).filter(candidate => candidate !== fn)) }
+    },
+    effect(setup: () => () => void) { disposers.push(setup()) },
+    provide(name: string, value: unknown) { provided.set(name, value) },
+    skills: { registerProvider: (create: () => RegisteredProvider) => { providers.push(create()); return () => undefined } },
+    tools: { register: (tool: RegisteredTool) => { tools.push(tool); return () => undefined } },
+    logger: { info: () => {}, warn: () => {} },
+  }
+  const fire = (name: string, ...args: unknown[]): void => {
+    for (const fn of listeners.get(name) ?? []) fn(...args)
+  }
+  const dispose = (): void => { for (const disposer of disposers) disposer() }
+  const tool = (name: string): RegisteredTool => {
+    const found = tools.find(candidate => candidate.name === name)
+    if (found === undefined) throw new Error(`tool ${name} not registered`)
+    return found
+  }
+  return { ctx, tasks, schedule, createSession, followup, flush, fire, dispose, tool, providers, provided, settingsValue }
+}
+
+type Host = ReturnType<typeof makeHost>
+
+/** Real-timer settle: only Date is faked, so fs and the event loop stay live. */
+const settle = (ms = 80): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
+
+let root: string
+let host: Host
+let config: Config
+let directory: ProactiveDirectory
+
+const service = (h: Host): {
+  applyEnabled(enabled: boolean): Promise<ToggleResult>
+  isEnabled(): boolean
+  heartbeatSessionId(): string | undefined
+  listScheduleIds(): Promise<string[]>
+} => h.provided.get('proactiveAgent') as never
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-09T12:00:00Z'))
+  root = await mkdtemp(join(tmpdir(), 'proactive-plugin-'))
+  host = makeHost({ enabled: true })
+  config = { enabled: true, usersRoot: root, userId: 'local', cwd: '/workspace', enabledTasks: ['A1', 'A2', 'B1', '14'], archiveDays: 90 }
+  directory = new ProactiveDirectory(join(root, 'local', 'proactive-agent'))
+})
+
+afterEach(async () => {
+  host.dispose()
+  vi.useRealTimers()
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+})
+
+async function mount(h: Host = host, c: Config = config): Promise<void> {
+  apply(h.ctx as never, c)
+  await settle()
+}
+
+describe('startup reconciliation', () => {
+  it('creates five proactive schedules on one claimed resident session', async () => {
+    await mount()
+    expect(host.tasks).toHaveLength(5)
+    const sessionId = service(host).heartbeatSessionId()
+    expect(sessionId).toMatch(/^session-heartbeat-/)
+    expect(host.createSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId, cwd: '/workspace' }))
+    for (const task of host.tasks) expect(task.target).toEqual({ kind: 'session', sessionId })
+    expect(await service(host).listScheduleIds()).toHaveLength(5)
+  })
+
+  it('registers the skill and both tools', async () => {
+    await mount()
+    expect(host.providers.map(provider => provider.name)).toEqual(['proactive-agent'])
+    const entry = (await host.providers[0].list())[0]
+    expect(entry.name).toBe('proactive-agent')
+    expect((entry.invocation as { modelInvocable: boolean }).modelInvocable).toBe(true)
+    expect((await host.providers[0].get()).content).toContain('# proactive-agent')
+    expect(() => host.tool('proactive_deliver')).not.toThrow()
+    expect(() => host.tool('proactive_ledger')).not.toThrow()
+  })
+})
+
+describe('enable-switch linkage', () => {
+  it('off pauses every proactive schedule, disables the skill, gates writes, and records the toggle', async () => {
+    await mount()
+    await directory.ensureLayout()
+    const proposal = await directory.writeProposal({ task: 'B1', type: 'design', threadRef: 't', slug: 'kept', body: '保留' })
+    const result = await service(host).applyEnabled(false)
+    expect(result.changed).toBe(true)
+    expect(result.paused).toHaveLength(5)
+    expect(host.tasks.every(task => task.status === 'paused')).toBe(true)
+    expect(service(host).isEnabled()).toBe(false)
+    const entry = (await host.providers[0].list())[0]
+    expect((entry.invocation as { modelInvocable: boolean }).modelInvocable).toBe(false)
+    // Writes refused.
+    await expect(host.tool('proactive_ledger').execute({ action: 'summary', task: 'B1', received: 'r', did: 'd', delivery: 'n/a' }))
+      .rejects.toThrow('disabled')
+    await expect(host.tool('proactive_ledger').execute({ action: 'proposal', task: 'B1', type: 'design', thread_ref: 't', slug: 'new', body: 'b' }))
+      .rejects.toThrow('disabled')
+    await expect(host.tool('proactive_deliver').execute({ session_id: 'user-1', text: 'x' }, { agent: { id: 'heartbeat' } }))
+      .rejects.toThrow('disabled')
+    // Existing proposals stay queryable; user feedback still records.
+    const active = JSON.parse((await host.tool('proactive_ledger').execute({ action: 'active' }) as { result: string }).result) as Array<{ id: string }>
+    expect(active.map(item => item.id)).toEqual([proposal.frontmatter.id])
+    await host.tool('proactive_ledger').execute({ action: 'feedback', id: proposal.frontmatter.id, feedback: 'adopted' })
+    // The toggle itself is recorded in summary.
+    const summaries = await directory.listSummaries()
+    expect(summaries.some(record => record.meta.task === 'toggle' && record.meta.outcome === 'toggle')).toBe(true)
+  })
+
+  it('on resumes schedules, re-enables the skill, and restores writes', async () => {
+    await mount()
+    await service(host).applyEnabled(false)
+    const result = await service(host).applyEnabled(true)
+    expect(result.changed).toBe(true)
+    expect(result.resumed).toHaveLength(5)
+    expect(host.tasks.every(task => task.status === 'active')).toBe(true)
+    const entry = (await host.providers[0].list())[0]
+    expect((entry.invocation as { modelInvocable: boolean }).modelInvocable).toBe(true)
+    const written = await host.tool('proactive_ledger').execute({ action: 'summary', task: 'B1', received: 'r', did: 'd', delivery: 'n/a' }) as { result: string }
+    expect(written.result).toMatch(/^summary\//)
+  })
+
+  it('is idempotent: applying the same state changes nothing and writes no summary', async () => {
+    await mount()
+    const before = (await directory.listSummaries()).length
+    const result = await service(host).applyEnabled(true)
+    expect(result.changed).toBe(false)
+    expect((await directory.listSummaries()).length).toBe(before)
+  })
+
+  it('follows the settings document-updated event without a manual call', async () => {
+    await mount()
+    host.settingsValue.enabled = false
+    host.fire('settings/document-updated', 'proactive', 2)
+    await settle()
+    expect(service(host).isEnabled()).toBe(false)
+    expect(host.tasks.every(task => task.status === 'paused')).toBe(true)
+    host.settingsValue.enabled = true
+    host.fire('settings/document-updated', 'proactive', 3)
+    await settle()
+    expect(host.tasks.every(task => task.status === 'active')).toBe(true)
+  })
+
+  it('a disabled startup pauses leftovers without creating the directory', async () => {
+    host.settingsValue.enabled = false
+    host.tasks.push({ id: 'sch-left', title: 'proactive:heartbeat', status: 'active', target: { kind: 'session', sessionId: 'session-old' } })
+    await mount()
+    expect(host.tasks[0].status).toBe('paused')
+    expect(host.schedule.create).not.toHaveBeenCalled()
+    await expect(readFile(join(root, 'local', 'proactive-agent', 'summary', 'index.md'), 'utf8')).rejects.toThrow()
+  })
+})
+
+describe('ledger tool', () => {
+  it('writes proposals and summaries, reads the cursor, and dedupes by task/thread', async () => {
+    await mount()
+    const created = JSON.parse((await host.tool('proactive_ledger').execute({
+      action: 'proposal', task: 'B1', type: 'design', thread_ref: 'thread-1', slug: 'draft', body: '# 草案',
+    }) as { result: string }).result) as { id: string; path: string }
+    expect(created.path).toMatch(/^proposals\/design\//)
+    const dupes = JSON.parse((await host.tool('proactive_ledger').execute({ action: 'active', task: 'B1', thread_ref: 'thread-1' }) as { result: string }).result) as unknown[]
+    expect(dupes).toHaveLength(1)
+    await host.tool('proactive_ledger').execute({ action: 'cursor_write', timestamp: '2026-12-09T11:30:00.000Z' })
+    const cursor = JSON.parse((await host.tool('proactive_ledger').execute({ action: 'cursor_read' }) as { result: string }).result) as { cursor: string }
+    expect(cursor.cursor).toBe('2026-12-09T11:30:00.000Z')
+    await host.tool('proactive_ledger').execute({ action: 'summary', task: 'heartbeat', received: 'r', did: 'd', delivery: 'n/a', tokens: 5 })
+    const summaries = JSON.parse((await host.tool('proactive_ledger').execute({ action: 'summaries', since: '2026-12-09T00:00:00.000Z' }) as { result: string }).result) as Array<{ task: string }>
+    expect(summaries.map(record => record.task)).toContain('heartbeat')
+  })
+})
+
+describe('return briefing', () => {
+  const userMessage = (sessionId: string): void => {
+    host.fire('session/event', { id: sessionId, header: {} }, { type: 'user/message', data: { source: { kind: 'user' } } })
+  }
+
+  it('delivers one aggregated page on the first user message after ≥6h silence', async () => {
+    await mount()
+    await directory.writeProposal({ task: 'B1', type: 'design', threadRef: 't', slug: 'waiting', body: '等拍板' })
+    userMessage('user-session')
+    await settle()
+    expect(host.followup).not.toHaveBeenCalled()
+    vi.setSystemTime(new Date('2026-12-09T19:30:00Z'))
+    userMessage('user-session')
+    await settle()
+    expect(host.followup).toHaveBeenCalledTimes(1)
+    const message = host.followup.mock.calls[0][0] as { source: { kind: string; senderSessionId: string }; content: Array<{ text: string }> }
+    expect(message.source.kind).toBe('agent-message')
+    expect(message.source.senderSessionId).toBe(service(host).heartbeatSessionId())
+    expect(message.content[0].text).toContain('回归简报')
+    expect(message.content[0].text).toContain('waiting')
+    const summaries = await directory.listSummaries()
+    expect(summaries.some(record => record.meta.task === 'briefing')).toBe(true)
+  })
+
+  it('a same-day second return merges instead of delivering another page', async () => {
+    await mount()
+    await directory.writeProposal({ task: 'B1', type: 'design', threadRef: 't', slug: 'waiting', body: '等拍板' })
+    vi.setSystemTime(new Date('2026-12-09T00:30:00Z'))
+    userMessage('user-session')
+    await settle()
+    vi.setSystemTime(new Date('2026-12-09T08:00:00Z'))
+    userMessage('user-session')
+    await settle()
+    expect(host.followup).toHaveBeenCalledTimes(1)
+    vi.setSystemTime(new Date('2026-12-09T15:00:00Z'))
+    userMessage('user-session')
+    await settle()
+    expect(host.followup).toHaveBeenCalledTimes(1)
+  })
+
+  it('no active proposals means no empty briefing', async () => {
+    await mount()
+    userMessage('user-session')
+    vi.setSystemTime(new Date('2026-12-09T19:30:00Z'))
+    userMessage('user-session')
+    await settle()
+    expect(host.followup).not.toHaveBeenCalled()
+  })
+
+  it('disabled proactive never briefs', async () => {
+    await mount()
+    await directory.writeProposal({ task: 'B1', type: 'design', threadRef: 't', slug: 'waiting', body: '等拍板' })
+    await service(host).applyEnabled(false)
+    userMessage('user-session')
+    vi.setSystemTime(new Date('2026-12-09T19:30:00Z'))
+    userMessage('user-session')
+    await settle()
+    expect(host.followup).not.toHaveBeenCalled()
+  })
+
+  it('ignores non-user sources and the heartbeat session itself', async () => {
+    await mount()
+    await directory.writeProposal({ task: 'B1', type: 'design', threadRef: 't', slug: 'waiting', body: '等拍板' })
+    host.fire('session/event', { id: 'user-session', header: {} }, { type: 'user/message', data: { source: { kind: 'schedule' } } })
+    vi.setSystemTime(new Date('2026-12-09T19:30:00Z'))
+    host.fire('session/event', { id: 'user-session', header: {} }, { type: 'user/message', data: { source: { kind: 'schedule' } } })
+    await settle()
+    expect(host.followup).not.toHaveBeenCalled()
+  })
+})

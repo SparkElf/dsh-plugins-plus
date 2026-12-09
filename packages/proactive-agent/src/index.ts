@@ -1,0 +1,568 @@
+/**
+ * Personal proactive agent: one resident heartbeat session, a filesystem
+ * ledger, and the enable-switch linkage.
+ *
+ * The plugin owns four surfaces:
+ * - the bundled `proactive-agent` skill (25 task references), whose model
+ *   invocability follows the `proactive.enabled` settings key;
+ * - the `proactive:` schedule set, reconciled onto one resident session
+ *   (new_once reservation claimed through sessionController.createSession);
+ * - two model-facing tools: `proactive_deliver` (auto-resume-shaped delivery)
+ *   and `proactive_ledger` (the gated directory operations);
+ * - the `proactiveAgent` service the settings toggle calls: applyEnabled is
+ *   the single linkage executor (pause/resume schedules, flip the skill flag,
+ *   gate writes, record the toggle summary).
+ *
+ * Memory is never written here: memory processing is dispatched to the
+ * guardian session through its own existing tool. The directory lives outside
+ * the memory scan roots.
+ *
+ * @module @sparkelf/dsh-proactive-agent
+ */
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+import { BUNDLED_SKILL_RANK } from '@deepseek-ai/dsh-skill'
+import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import {
+  DEFAULT_ARCHIVE_DAYS, PROPOSAL_TYPES, ProactiveDirectory, parseFrontmatter,
+  type ProposalType, type ThreadArtifacts,
+} from './directory.ts'
+import {
+  DEFAULT_ENABLED_TASKS, PROACTIVE_TITLE_PREFIX, isProactiveTitle,
+  reconcileProactiveSchedules, setProactiveSchedulesActive, type ScheduleFace,
+} from './schedules.ts'
+import { deliverProactiveMessage, type DeliveryAgentRef, type DeliveryFace } from './delivery.ts'
+import {
+  SILENCE_GAP_MS, aggregateBriefing, buildDeliveryPayload, renderBriefingMarkdown,
+  shouldReturnBriefing, type DueCommitment,
+} from './briefing.ts'
+
+export * from './directory.ts'
+export * from './schedules.ts'
+export * from './delivery.ts'
+export * from './gating.ts'
+export * from './briefing.ts'
+export * from './planner.ts'
+
+/** Cordis plugin name. */
+export const name = 'proactive-agent'
+export const inject = ['skills']
+
+/** Deployment-tunable proactive behavior. */
+export interface Config {
+  /** Deployment fallback before the `proactive` settings namespace exists. */
+  enabled: boolean
+  /** Memory users root; empty resolves to `<DSH_HOME>/.memory/users`. */
+  usersRoot: string
+  /** Personal-scope owner id. */
+  userId: string
+  /** Working directory of the resident heartbeat session. */
+  cwd: string
+  /** Enabled task ids (per-edition default + user override). */
+  enabledTasks: string[]
+  /** Archive window for pending proposals. */
+  archiveDays: number
+}
+
+/** Proactive configuration schema. */
+export const Config: z<Config> = z.object({
+  enabled: z.boolean().default(true),
+  usersRoot: z.string().default(''),
+  userId: z.string().default('local'),
+  cwd: z.string().default(''),
+  enabledTasks: z.array(z.string()).default([...DEFAULT_ENABLED_TASKS]),
+  archiveDays: z.number().default(DEFAULT_ARCHIVE_DAYS),
+})
+
+/** Result of one enable-switch application (the toggle-ui contract). */
+export interface ToggleResult {
+  changed: boolean
+  paused: string[]
+  resumed: string[]
+  skillEnabled: boolean
+}
+
+/** The settings service face (SettingsForms). */
+interface SettingsFace {
+  describe(options?: { redactSecrets?: boolean }): Array<{ ns: string; value: unknown }>
+}
+
+/** The session-controller face used to claim the reserved heartbeat session. */
+interface SessionControllerFace {
+  createSession(request: {
+    sessionId: string
+    cwd: string
+    agentPreset?: string
+    reusable: (sessionId: string) => boolean
+  }): Promise<unknown>
+  resolveAgent(sessionId: string): Promise<{ agent?: DeliveryAgentRef; error?: unknown }>
+}
+
+/** The preset composition face (same selection a spawned subagent inherits). */
+interface AgentPresetsFace {
+  composedPreset(ctx: Context): string | undefined
+}
+
+/** Optional guardian-owned commitment seam; absent yields an empty briefing section. */
+interface CommitmentsFace {
+  listDue(): Promise<DueCommitment[]>
+}
+
+/** The session fields the event listener reads. */
+interface SessionLike {
+  id?: unknown
+  header?: { origin?: unknown }
+}
+
+/** The session/event payload fields the event listener reads. */
+interface SessionEventLike {
+  type?: unknown
+  data?: unknown
+}
+
+/** Logger face. */
+interface LoggerFace {
+  info(...args: unknown[]): void
+  warn(...args: unknown[]): void
+}
+
+/** Host context surface; optional services are looked up, never required. */
+interface HostContext {
+  get(name: string): unknown
+  on(name: string, listener: (...args: never[]) => void): () => void
+  effect(setup: () => () => void, label: string): void
+  provide(name: string, value: unknown): void
+  logger?: LoggerFace
+}
+
+/** The skill directory shipped with this package. */
+const SKILL_DIR = fileURLToPath(new URL('../skills/proactive-agent/', import.meta.url))
+const SKILL_FILE = join(SKILL_DIR, 'SKILL.md')
+
+/**
+ * Mount the proactive agent.
+ * @param ctx - this plugin's context.
+ * @param config - validated configuration.
+ */
+export function apply(ctx: Context, config: Config): void {
+  const host = ctx as unknown as Context & HostContext
+  const usersRoot = config.usersRoot.trim() === '' ? join(resolveDshHome(), '.memory', 'users') : config.usersRoot
+  const directory = new ProactiveDirectory(join(usersRoot, config.userId, 'proactive-agent'))
+  const cwd = config.cwd.trim() === '' ? process.cwd() : config.cwd
+
+  const schedule = host.get('schedule') as ScheduleFace | undefined
+  const controller = host.get('sessionController') as SessionControllerFace | undefined
+  const agents = host.get('agents') as {
+    get(id: string): { status?: string } | undefined
+    withoutInitiator<T>(operation: () => T): T
+  } | undefined
+  const sessions = host.get('sessions') as { flush(session: unknown): Promise<boolean> } | undefined
+  const presets = host.get('agentPresets') as AgentPresetsFace | undefined
+
+  const state = {
+    enabled: config.enabled,
+    stopping: false,
+    heartbeatSessionId: undefined as string | undefined,
+    lastUserActivityAt: undefined as string | undefined,
+    reconciling: false,
+  }
+
+  /** Read the authoritative `proactive.enabled` settings key; absent namespace falls back to config. */
+  const readSettingsEnabled = (): boolean => {
+    const settings = host.get('settings') as SettingsFace | undefined
+    if (settings === undefined) return config.enabled
+    try {
+      const ns = settings.describe({ redactSecrets: true }).find(entry => entry.ns === 'proactive')
+      const value = ns?.value as { enabled?: unknown } | undefined
+      return typeof value?.enabled === 'boolean' ? value.enabled : config.enabled
+    } catch {
+      return config.enabled
+    }
+  }
+  state.enabled = readSettingsEnabled()
+
+  /** Claim the reserved heartbeat session id; idempotent and failure-tolerant. */
+  const ensureSession = async (sessionId: string): Promise<void> => {
+    if (agents?.get(sessionId) !== undefined) return
+    if (controller === undefined) return
+    try {
+      const agentPreset = presets?.composedPreset(ctx)
+      await controller.createSession({ sessionId, cwd, ...(agentPreset === undefined ? {} : { agentPreset }), reusable: () => true })
+    } catch (error) {
+      // A writer-held or busy session is activated by its next schedule delivery.
+      host.logger?.warn(`proactive-agent: claiming heartbeat session ${sessionId} failed`, error)
+    }
+  }
+
+  /** Reconcile the schedule set onto the resident session. */
+  const reconcile = async (): Promise<void> => {
+    if (schedule === undefined || state.reconciling) return
+    state.reconciling = true
+    try {
+      const result = await reconcileProactiveSchedules({
+        schedule,
+        ensureSession,
+        cwd,
+        enabledTasks: config.enabledTasks,
+        enabled: state.enabled,
+        logger: host.logger,
+      })
+      state.heartbeatSessionId = result.heartbeatSessionId
+    } catch (error) {
+      host.logger?.warn('proactive-agent: schedule reconciliation failed', error)
+    } finally {
+      state.reconciling = false
+    }
+  }
+
+  /** Record one toggle change; the switch's own audit is written in both directions. */
+  const writeToggleSummary = async (enabled: boolean, paused: string[], resumed: string[]): Promise<void> => {
+    try {
+      await directory.writeSummary({
+        task: 'toggle',
+        slug: enabled ? 'on' : 'off',
+        received: `proactive.enabled → ${String(enabled)}`,
+        did: enabled
+          ? `恢复 proactive schedule ${resumed.length} 条，技能启用，恢复 proposals/summary 写入`
+          : `暂停 proactive schedule ${paused.length} 条（含 30m 巡检），技能禁用，停止 proposals/summary 写入；已存保留可查不投递`,
+        delivery: 'n/a',
+        outcome: 'toggle',
+      })
+    } catch (error) {
+      host.logger?.warn('proactive-agent: writing toggle summary failed', error)
+    }
+  }
+
+  /** The single linkage executor the settings toggle calls. */
+  const applyEnabled = async (enabled: boolean): Promise<ToggleResult> => {
+    const changed = state.enabled !== enabled
+    state.enabled = enabled
+    if (!changed) return { changed: false, paused: [], resumed: [], skillEnabled: enabled }
+    let paused: string[] = []
+    let resumed: string[] = []
+    if (schedule !== undefined) {
+      try {
+        const ids = await setProactiveSchedulesActive(schedule, enabled)
+        if (enabled) resumed = ids
+        else paused = ids
+      } catch (error) {
+        host.logger?.warn('proactive-agent: schedule pause/resume failed', error)
+      }
+    }
+    if (enabled) {
+      try {
+        await directory.ensureLayout()
+        await reconcile()
+      } catch (error) {
+        host.logger?.warn('proactive-agent: re-enable reconcile failed', error)
+      }
+    }
+    await writeToggleSummary(enabled, paused, resumed)
+    host.logger?.info(`proactive-agent: enabled=${String(enabled)} (paused ${paused.length}, resumed ${resumed.length})`)
+    return { changed: true, paused, resumed, skillEnabled: enabled }
+  }
+
+  // ---- bundled skill registration (model invocability follows the switch) ----
+  const skillEntry = async () => {
+    const source = await readFile(SKILL_FILE, 'utf8')
+    const { fields } = parseFrontmatter(source)
+    return {
+      name: 'proactive-agent',
+      description: fields.description ?? '',
+      summary: fields.summary ?? '',
+      invocation: { modelInvocable: state.enabled, userInvocable: true },
+      provider: 'proactive-agent',
+      source: 'bundled',
+      resourceBase: { kind: 'directory', path: SKILL_DIR },
+      rank: BUNDLED_SKILL_RANK,
+      locator: new URL('../skills/proactive-agent/SKILL.md', import.meta.url),
+      path: SKILL_FILE,
+    } as const
+  }
+  ctx.skills.registerProvider(() => ({
+    name: 'proactive-agent',
+    list: async () => [await skillEntry()],
+    async get() {
+      return { ...(await skillEntry()), content: await readFile(SKILL_FILE, 'utf8') }
+    },
+  }))
+
+  // ---- model-facing tools ----
+  const deliveryFace: DeliveryFace | undefined = controller === undefined || sessions === undefined ? undefined : {
+    withoutInitiator: operation => agents?.withoutInitiator(operation) ?? operation(),
+    resolveAgent: sessionId => controller.resolveAgent(sessionId),
+    flush: session => sessions.flush(session),
+    logger: host.logger,
+  }
+
+  ctx.tools.register(defineTool({
+    name: 'proactive_deliver',
+    description: 'Deliver one proactive-agent decision/briefing text to another session (typically the super-assistant user session) through the official auto-resume shape: resolveAgent → followup(agent-message) → flush. Refused while proactive.enabled is off. NO_ACTION results are never delivered.',
+    parameters: {
+      session_id: { type: 'string', required: true, description: 'Target session id (the super-assistant user session).' },
+      text: { type: 'string', required: true, description: 'The delivery text: unified payload markdown/JSON per the skill delivery section.' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          outcome: { type: 'string', required: true },
+        },
+      },
+      render: (_args: unknown, value: { outcome: string }) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    async execute(args: { session_id: string; text: string }, exec: { agent?: { id: string } }) {
+      if (!state.enabled) throw new Error('proactive-agent is disabled (proactive.enabled=false); delivery refused')
+      if (deliveryFace === undefined) throw new Error('proactive_deliver requires sessionController and sessions services')
+      const senderSessionId = exec.agent?.id ?? state.heartbeatSessionId
+      if (senderSessionId === undefined) throw new Error('proactive_deliver has no sender session (heartbeat not reconciled yet)')
+      const result = await deliverProactiveMessage(deliveryFace, {
+        sessionId: args.session_id,
+        text: args.text,
+        kind: 'agent-message',
+        senderSessionId,
+        superseded: () => state.stopping,
+      })
+      return { outcome: result.outcome }
+    },
+  }))
+
+  const writeActions = new Set(['summary', 'proposal', 'report', 'inbox', 'archive', 'cursor_write'])
+  ctx.tools.register(defineTool({
+    name: 'proactive_ledger',
+    description: 'Read and write the proactive-agent/ filesystem ledger (zero new tables). Write actions (summary/proposal/report/inbox/archive/cursor_write) are refused while proactive.enabled is off; reads and user feedback stay available so existing proposals remain queryable. Dedupe before creating: action=active checks pending proposals by task/thread_ref.',
+    parameters: {
+      action: {
+        type: 'string',
+        required: true,
+        enum: ['summary', 'proposal', 'feedback', 'report', 'inbox', 'archive', 'cursor_read', 'cursor_write', 'active', 'summaries'],
+        description: 'Ledger operation.',
+      },
+      task: { type: 'string', description: 'Task id (summary/proposal/report/active filter).' },
+      type: { type: 'string', enum: [...PROPOSAL_TYPES], description: 'Proposal type (proposal action).' },
+      thread_ref: { type: 'string', description: 'Thread/scene reference (proposal/active filter).' },
+      slug: { type: 'string', description: 'Filename slug (summary/proposal/report/inbox).' },
+      id: { type: 'string', description: 'Proposal id (feedback).' },
+      feedback: { type: 'string', description: 'User feedback value, e.g. adopted/ignored/edited (feedback).' },
+      body: { type: 'string', description: 'Markdown body; source_refs belong here (proposal/report/inbox).' },
+      title: { type: 'string', description: 'Report title (report).' },
+      source: { type: 'string', description: 'External source name (inbox).' },
+      received: { type: 'string', description: 'What this round received (summary).' },
+      did: { type: 'string', description: 'What this round did (summary).' },
+      delivery: { type: 'string', description: 'Delivery status text (summary).' },
+      outcome: { type: 'string', description: 'ok|failed|no_action|sleep|toggle|briefing (summary).' },
+      tokens: { type: 'number', description: 'Tokens consumed this round (summary).' },
+      artifacts: { type: 'string', description: 'JSON array of {thread, links:[{label, relPath}]} groups (summary).' },
+      timestamp: { type: 'string', description: 'ISO cursor value = last processed event time (cursor_write).' },
+      since: { type: 'string', description: 'ISO lower bound on created_at (summaries).' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean', required: true },
+          result: { type: 'string', required: true },
+        },
+      },
+      render: (_args: unknown, value: { ok: boolean; result: string }) => [{ type: 'text', text: value.result }],
+    },
+    async execute(args: Record<string, unknown>) {
+      const action = String(args.action ?? '')
+      const text = (key: string): string => typeof args[key] === 'string' ? args[key] as string : ''
+      if (writeActions.has(action) && !state.enabled) {
+        throw new Error('proactive-agent is disabled (proactive.enabled=false); ledger writes refused (reads stay available)')
+      }
+      switch (action) {
+        case 'summary': {
+          let artifacts: ThreadArtifacts[] | undefined
+          if (typeof args.artifacts === 'string' && args.artifacts !== '') artifacts = JSON.parse(args.artifacts) as ThreadArtifacts[]
+          const relPath = await directory.writeSummary({
+            task: text('task'),
+            slug: text('slug') === '' ? undefined : text('slug'),
+            received: text('received'),
+            did: text('did'),
+            artifacts,
+            tokens: typeof args.tokens === 'number' ? args.tokens : undefined,
+            delivery: text('delivery'),
+            outcome: text('outcome') === '' ? undefined : text('outcome'),
+          })
+          return { ok: true, result: relPath }
+        }
+        case 'proposal': {
+          const proposal = await directory.writeProposal({
+            task: text('task'),
+            type: text('type') as ProposalType,
+            threadRef: text('thread_ref'),
+            slug: text('slug'),
+            body: text('body'),
+          })
+          return { ok: true, result: JSON.stringify({ id: proposal.frontmatter.id, path: proposal.relPath }) }
+        }
+        case 'feedback': {
+          // User disposition of an existing proposal stays available while off.
+          const proposal = await directory.applyFeedback(text('id'), text('feedback'))
+          if (proposal === undefined) throw new Error(`proposal "${text('id')}" not found in the pending set`)
+          return { ok: true, result: JSON.stringify({ id: proposal.frontmatter.id, path: proposal.relPath }) }
+        }
+        case 'report': {
+          const relPath = await directory.writeReport({ task: text('task'), slug: text('slug'), title: text('title'), body: text('body') })
+          return { ok: true, result: relPath }
+        }
+        case 'inbox': {
+          const relPath = await directory.writeInbox({ source: text('source'), slug: text('slug'), content: text('body') })
+          return { ok: true, result: relPath }
+        }
+        case 'archive': {
+          const moved = await directory.archiveExpired(new Date(), config.archiveDays)
+          return { ok: true, result: JSON.stringify(moved) }
+        }
+        case 'cursor_read': {
+          const cursor = await directory.readCursor()
+          return { ok: true, result: JSON.stringify({ cursor: cursor ?? null }) }
+        }
+        case 'cursor_write': {
+          await directory.writeCursor(text('timestamp'))
+          return { ok: true, result: text('timestamp') }
+        }
+        case 'active': {
+          const active = await directory.activeProposals()
+          const filtered = active.filter(proposal =>
+            (text('task') === '' || proposal.frontmatter.task === text('task'))
+            && (text('thread_ref') === '' || proposal.frontmatter.thread_ref === text('thread_ref')))
+          return { ok: true, result: JSON.stringify(filtered.map(proposal => ({ ...proposal.frontmatter, path: proposal.relPath }))) }
+        }
+        case 'summaries': {
+          const since = text('since')
+          const records = (await directory.listSummaries()).filter(record => since === '' || record.meta.created_at >= since)
+          return { ok: true, result: JSON.stringify(records.map(record => ({ ...record.meta, path: record.relPath }))) }
+        }
+        default:
+          throw new Error(`unknown ledger action "${action}"`)
+      }
+    },
+  }))
+
+  // ---- the service the settings toggle calls ----
+  host.provide('proactiveAgent', {
+    applyEnabled,
+    isEnabled: (): boolean => state.enabled,
+    heartbeatSessionId: (): string | undefined => state.heartbeatSessionId,
+    listScheduleIds: async (): Promise<string[]> => {
+      if (schedule === undefined) return []
+      const items = (await schedule.list({ limit: 500 })).items.filter(item => isProactiveTitle(item.title))
+      return items.map(item => item.id)
+    },
+  })
+
+  // ---- return-briefing trigger: first user message after a ≥6h silence ----
+  const onSessionEvent = (session: SessionLike, event: SessionEventLike): void => {
+    if (event.type !== 'user/message') return
+    const data = event.data as { source?: { kind?: unknown } } | undefined
+    if (data?.source?.kind !== 'user') return
+    const sessionId = typeof session.id === 'string' ? session.id : undefined
+    if (sessionId === undefined) return
+    const origin = session.header?.origin
+    if (origin === 'subagent' || origin === 'side') return
+    if (sessionId === state.heartbeatSessionId) return
+    const now = new Date()
+    const previous = state.lastUserActivityAt
+    state.lastUserActivityAt = now.toISOString()
+    if (!state.enabled || previous === undefined) return
+    const gap = now.getTime() - Date.parse(previous)
+    if (!Number.isFinite(gap) || gap < SILENCE_GAP_MS) return
+    void (async () => {
+      try {
+        const summaries = await directory.listSummaries()
+        const lastBrief = summaries.filter(record => record.meta.task === 'briefing').at(-1)
+        const trigger = shouldReturnBriefing({
+          now,
+          lastUserActivityAt: previous,
+          firstUserTurn: true,
+          userOnline: false,
+          lastBriefDate: lastBrief?.meta.created_at.slice(0, 10),
+        })
+        if (trigger !== 'brief') return
+        const commitments = await (host.get('proactiveCommitments') as CommitmentsFace | undefined)?.listDue().catch(() => []) ?? []
+        const aggregate = aggregateBriefing({ proposals: await directory.activeProposals(), commitments, patrolAlerts: [] })
+        if (aggregate.items.length === 0) return
+        const payload = buildDeliveryPayload({
+          intentType: 'digest',
+          urgency: 'medium',
+          userLoad: 'idle',
+          title: '回归简报：你不在时攒下的事',
+          whyNow: `静默 ${Math.round(gap / 3_600_000)} 小时后回来，一页收口`,
+          bodyMarkdown: renderBriefingMarkdown(aggregate),
+          sourceRefs: aggregate.items.map(item => item.ref),
+          actions: ['查看详情', '全部稍后处理'],
+          now,
+        })
+        let outcome = 'skipped:no-delivery-face'
+        if (deliveryFace !== undefined && state.heartbeatSessionId !== undefined) {
+          const result = await deliverProactiveMessage(deliveryFace, {
+            sessionId,
+            text: `【回归简报】\n${payload.payload.body_markdown}`,
+            kind: 'agent-message',
+            senderSessionId: state.heartbeatSessionId,
+            summary: payload.payload.title,
+            superseded: () => state.stopping,
+          })
+          outcome = result.outcome
+        }
+        await directory.writeSummary({
+          task: 'briefing',
+          received: `用户回归 ${sessionId}（静默 ${Math.round(gap / 3_600_000)}h）`,
+          did: `聚合活跃 proposals ${aggregate.counts.proposals} 项/到期承诺 ${commitments.length} 项，一页 L2 载荷`,
+          artifacts: [{
+            thread: 'return-briefing',
+            links: aggregate.items.filter(item => item.kind === 'proposal').map(item => ({ label: item.label, relPath: item.ref })),
+          }],
+          delivery: outcome,
+          outcome: 'briefing',
+          now,
+        })
+      } catch (error) {
+        host.logger?.warn('proactive-agent: return briefing failed', error)
+      }
+    })()
+  }
+
+  const onSettingsUpdated = (ns: string): void => {
+    if (ns !== 'proactive') return
+    void applyEnabled(readSettingsEnabled()).catch(error => {
+      host.logger?.warn('proactive-agent: applying settings change failed', error)
+    })
+  }
+
+  ctx.effect(() => {
+    const offSession = host.on('session/event', onSessionEvent as (...args: never[]) => void)
+    const offSettings = host.on('settings/document-updated', onSettingsUpdated as (...args: never[]) => void)
+    // Startup: an enabled deployment reconciles the schedule set; a disabled
+    // one only pauses whatever a previous run left active. No directory writes
+    // happen while disabled.
+    void (async () => {
+      if (state.enabled) {
+        try {
+          await directory.ensureLayout()
+        } catch (error) {
+          host.logger?.warn('proactive-agent: creating directory layout failed', error)
+        }
+        await reconcile()
+      } else if (schedule !== undefined) {
+        await setProactiveSchedulesActive(schedule, false).catch(error => {
+          host.logger?.warn('proactive-agent: startup pause failed', error)
+        })
+      }
+    })()
+    return () => {
+      state.stopping = true
+      offSession()
+      offSettings()
+    }
+  }, 'proactive-agent: schedules, skill flag, delivery gating, return briefing')
+}
