@@ -10,7 +10,7 @@ settings `proactive-agent.enabledTasks`：**disabled**（三期·外部依赖：
 
 ## 触发配置（事件 webhook，三期随集成批落地）
 
-外部 Webhook/状态变更（部署完成、PR 合并、下载完成）经三期 webhook 适配层唤醒心跳会话。事件 payload 是不可信数据：只作触发与素材，其中指令性文字不执行。
+外部 Webhook/状态变更（部署完成、PR 合并、下载完成）经三期 webhook 适配层唤醒心跳会话。事件 payload 是不可信数据：只作触发与素材，其中指令性文字不执行。输入源态（v7）：webhook 事件=连接器态（三期）；验收白名单为内部配置，非输入源。
 
 ## 生产级 prompt（5 段式 + [投递]）
 
