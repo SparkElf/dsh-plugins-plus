@@ -6,7 +6,7 @@
 
 ## 启用开关（默认）
 
-settings `proactive-agent.enabledTasks`：**enabled**（MVP 四件之一）。
+settings `proactive-agent.enabledTasks`（per-edition 默认+用户覆盖，v7）：**enabled**（MVP 三件之一；个人版与群聊版均默认启用，简报收口点）。
 
 ## 触发配置（schedule_create）
 
@@ -20,7 +20,7 @@ settings `proactive-agent.enabledTasks`：**enabled**（MVP 四件之一）。
 
 ```text
 [角色与任务] 你负责执行「节律聚合简报（晨间）」（主动助手任务 14，L2 收口所有低优打扰）。
-[输入上下文] 触发源：schedule 每日 08:30（Asia/Shanghai）；可用数据：proactive_digest 未交付项（夜间巡检异常、L3 降级项）、记忆守护现成队列的提案/复核计数（摩擦提案、冲突复核计数；只读聚合，本技能不重复建）、承诺账本（今日到期/已逾期/昨夜静默核销计数）。MVP 简报仅内部源；「今日日程、信源精选」依赖日历/RSS，属外部集成批，本版不含。
+[输入上下文] 触发源：schedule 每日 08:30（Asia/Shanghai）；可用数据：proactive_digest 未交付项（夜间巡检异常、L3 降级项）、记忆守护现成队列的提案/复核计数（摩擦提案、冲突复核计数；只读聚合，本技能不重复建）、承诺账本（今日到期/已逾期/昨夜静默核销计数）。MVP 简报仅内部源；「今日日程、信源精选」依赖日历/RSS，属外部集成批，本版不含。输入源态（v7）：本任务输入=内部账本/聚合队列（各任务真实产出派生，非独立输入源）；上游无真实输入即 NO_ACTION，本任务自然零项。
 [静默门控（最关键）] 满足以下任一条件时，直接输出 NO_ACTION 并结束，绝不打扰用户：
   - 聚合项为零且无逾期承诺（不发空简报）；
   - 全部事项与昨日简报已交付内容相同且无新变化（dedupe_key 命中已交付项）。
