@@ -1,6 +1,7 @@
 {
   "name": "@sparkelf/dsh-knowledge-base",
-  "version": "0.6.75",
+  "version": "0.6.76",
+  "icon": "./icon.svg",
   "description": "DataOps-backed knowledge base for DeepSeek Harness: a left-sidebar destination, Settings configuration, and index tooling over a mounted NAS view.",
   "type": "module",
   "main": "./lib/index.js",
@@ -47,6 +48,7 @@
     "lib/client.js.map",
     "lib/types/**/*.d.ts",
     "cordis.patch.yml",
+    "icon.svg",
     "README.md",
     "LICENSE",
     "SKILL.md",
