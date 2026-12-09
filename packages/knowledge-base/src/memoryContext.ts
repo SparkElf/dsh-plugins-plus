@@ -53,6 +53,7 @@ import {
   type PersonalBinding,
 } from './memoryBindings.ts'
 import { MemoryStore, entryIsActive, type ListedMemoryEntry, type MemoryMetaSeam } from './memoryStore.ts'
+import { pathInGlobSet } from './memoryGlobs.ts'
 import { memoryEntryContent, memoryEntryTitle, memoryEntryUpdatedAt } from './memoryDisplay.ts'
 import { MEMORY_SCENES_DIR, PERSONAL_MEMORY_GRAPH_ID, SCENE_MEMBER_EDGE_TYPE, SCENE_SUBSCENE_EDGE_TYPE } from './memoryGraphWriter.ts'
 import { containmentTree } from './graphContainment.ts'
@@ -219,8 +220,15 @@ export interface MemoryContextInput {
   /**
    * 个人记忆 FTS 召回 seam：给定记忆根与查询，返回按 BM25 相关性排序的 entry id。
    * 由 Host 注入（searchMemoryIndex）；缺省时 query 模式退化为对全量 entry 的包含匹配。
+   * filters 是记忆根相对路径 GLOB 集（exclude 优先），FTS 侧做 path GLOB 预过滤。
    */
-  searchPersonalMemory?: (memoryRoot: string, query: string) => Promise<string[]>
+  searchPersonalMemory?: (memoryRoot: string, query: string, filters?: MemoryGlobFilters) => Promise<string[]>
+  /**
+   * 检索三参的文件集（dims 已由工具层展开成 `主动感知/0N-*` 并入 include）：
+   * include OR 命中、exclude 优先排除；缺省不限制。读取面与 FTS 侧同构预过滤。
+   */
+  includeGlobs?: string[]
+  excludeGlobs?: string[]
   /**
    * 个人记忆元信息权威 seam（SQLite kb_memory_meta）。注入后读取面以 SQLite 为权威
    * join 干净 md 正文，未迁移文件回退 frontmatter；缺省保持文件读取（兼容）。
@@ -236,6 +244,12 @@ export interface MemoryContextInput {
 interface DocumentText {
   frontMatter: string | null
   body: string
+}
+
+/** 检索三参的文件集过滤（记忆根相对路径 GLOB；exclude 优先于 include）。 */
+export interface MemoryGlobFilters {
+  includeGlobs?: string[]
+  excludeGlobs?: string[]
 }
 
 interface DocumentAttributes {
@@ -348,6 +362,7 @@ export async function resolveMemoryContext(input: MemoryContextInput): Promise<M
   if (!paused && personalMemoryRoot !== '') {
     entries.push(...await resolvePersonalMemoryEntries(
       personalMemoryRoot, bindingIds, bindingContent, input.query, input.searchPersonalMemory, input.memoryMeta,
+      { includeGlobs: input.includeGlobs, excludeGlobs: input.excludeGlobs },
     ))
     // Two-stage recall round 1: a query also surfaces hit scene SUMMARIES
     // (id/title/cues/member count); scene member full text is never expanded.
@@ -607,8 +622,9 @@ async function resolvePersonalMemoryEntries(
   bindingIds: ReadonlySet<string>,
   bindingContent: ReadonlySet<string>,
   query?: string,
-  searchSeam?: (memoryRoot: string, query: string) => Promise<string[]>,
+  searchSeam?: (memoryRoot: string, query: string, filters?: MemoryGlobFilters) => Promise<string[]>,
   memoryMeta?: MemoryMetaSeam,
+  filters?: MemoryGlobFilters,
 ): Promise<MemoryContextEntry[]> {
   const store = new MemoryStore(memoryRoot, memoryMeta === undefined ? {} : { meta: memoryMeta })
   let listed: ListedMemoryEntry[]
@@ -650,16 +666,22 @@ async function resolvePersonalMemoryEntries(
     entries.push(finalizePersonalEntry(entry, title, body))
   }
 
+  // 三参文件集预过滤（browse 与 query 同用）：exclude 优先于 include；
+  // query 模式 FTS 侧另有 path GLOB 预过滤，二者同构（SQLite GLOB 语义）。
+  const inSet = filters === undefined
+    ? entries
+    : entries.filter(entry => pathInGlobSet(entry.path ?? '', filters.includeGlobs, filters.excludeGlobs))
+
   const trimmed = query?.trim() ?? ''
-  if (trimmed === '') return entries
+  if (trimmed === '') return inSet
   // query 模式：FTS/BM25 召回（与 kb_search 同套），只返回命中 entry 并按相关性排名。
   let rankedIds: string[]
   if (searchSeam !== undefined) {
-    rankedIds = await searchSeam(memoryRoot, trimmed)
+    rankedIds = await searchSeam(memoryRoot, trimmed, filters)
   } else {
     // 无索引 seam 时退化为检索文本包含匹配，仍只返回命中项。
     const terms = trimmed.toLowerCase().split(/\s+/u).filter(term => term !== '')
-    rankedIds = entries
+    rankedIds = inSet
       .filter(entry => {
         const hay = `${entry.title}\n${entry.body}`.toLowerCase()
         return terms.some(term => hay.includes(term))
@@ -668,7 +690,7 @@ async function resolvePersonalMemoryEntries(
   }
   const rank = new Map(rankedIds.map((id, index) => [id, index + 1]))
   const terms = queryTerms(trimmed)
-  return entries
+  return inSet
     .filter(entry => rank.has(entry.sourceId))
     .map(entry => {
       // Round 1 shows a snippet window around the match, not the full text;

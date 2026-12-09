@@ -32,7 +32,7 @@ import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { GRAPH_STORE_FILE, readManifest, type GraphManifestRecord } from './graphStore.ts'
 
 /** The memory meaning a node carries; independent of the document's folder. */
-export type MemoryNodeType = 'policy' | 'fact' | 'procedure' | 'case' | 'skill' | 'decision' | 'topic'
+export type MemoryNodeType = 'policy' | 'fact' | 'procedure' | 'case' | 'skill' | 'decision' | 'topic' | 'long_term_thread' | 'commitment'
 
 /** How strongly a node overrides other memory. `redline` may only be subscribed. */
 export type MemoryAuthority = 'canonical' | 'advisory' | 'redline'
@@ -154,7 +154,7 @@ const MANIFEST_FILE = 'graph.json'
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-const NODE_TYPES: readonly MemoryNodeType[] = ['policy', 'fact', 'procedure', 'case', 'skill', 'decision', 'topic']
+const NODE_TYPES: readonly MemoryNodeType[] = ['policy', 'fact', 'procedure', 'case', 'skill', 'decision', 'topic', 'long_term_thread', 'commitment']
 const AUTHORITIES: readonly MemoryAuthority[] = ['canonical', 'advisory', 'redline']
 const ORIGINS: readonly MemoryOrigin[] = ['human', 'ai', 'mixed']
 const REVIEW_STATUSES: readonly MemoryReviewStatus[] = ['draft', 'reviewed', 'approved']

@@ -355,7 +355,7 @@ const GRAPH_JSON_TEXT_LIMIT = 256 * 1024
 /** A node/edge id is one safe path segment and one relation-file stem. */
 const GRAPH_ITEM_ID = /^[a-z0-9][a-z0-9-]{0,63}$/u
 
-const NODE_TYPES: readonly MemoryNodeType[] = ['policy', 'fact', 'procedure', 'case', 'skill', 'decision', 'topic']
+const NODE_TYPES: readonly MemoryNodeType[] = ['policy', 'fact', 'procedure', 'case', 'skill', 'decision', 'topic', 'long_term_thread', 'commitment']
 const AUTHORITIES: readonly MemoryAuthority[] = ['canonical', 'advisory', 'redline']
 const ORIGINS: readonly MemoryOrigin[] = ['human', 'ai', 'mixed']
 const REVIEW_STATUSES: readonly MemoryReviewStatus[] = ['draft', 'reviewed', 'approved']
@@ -3803,7 +3803,7 @@ export const createKnowledgeGraphTools = (host: KnowledgeGraphToolHost) => [
       description: { type: 'string', description: 'Optional graph description (kind=graph).' },
       title: { type: 'string', description: 'Node title, edge document title, legacy topic card title, or graph name fallback (kind=graph).' },
       path: { type: 'string', description: 'Node document path relative to the graph scope, e.g. 制度/采购制度.md (graph-json node kind).' },
-      type: { type: 'string', description: 'Node type (policy|fact|procedure|case|skill|decision|topic; default fact) or edge relation type (graph-json and overview cross-graph edges).' },
+      type: { type: 'string', description: 'Node type (policy|fact|procedure|case|skill|decision|topic|long_term_thread|commitment; default fact) or edge relation type (graph-json and overview cross-graph edges). long_term_thread/commitment mark mainline/commitment scene nodes (memory_scenes thread fields).' },
       authority: { type: 'string', description: 'canonical | advisory | redline; default advisory (graph-json and overview edges).' },
       internalizable: { type: 'boolean', description: 'Whether personal internalization is allowed; default true (graph-json and overview edges).' },
       origin: { type: 'string', description: 'human | ai | mixed; default human (graph-json and overview edges).' },

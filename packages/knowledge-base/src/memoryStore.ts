@@ -81,6 +81,29 @@ import {
 export const MEMORY_LOG_DIR = '记忆日志'
 /** Directory holding one SOP draft per file. */
 export const MEMORY_SOP_DIR = 'SOP'
+/** 主动感知根目录：9 维子目录存放感知观察条目（设计 §5.1，目录表达维度）。 */
+export const MEMORY_PERCEPTION_DIR = '主动感知'
+/** 9 个感知维度子目录名（下标=维度-1）；5 语义类型锁死，维度由目录+tags 表达。 */
+export const PERCEPTION_DIM_DIRS = [
+  '01-主线与目标', '02-行为规律与摩擦', '03-跨主题关联',
+  '04-认知与盲区', '05-情绪与负荷', '06-工具与环境',
+  '07-外部信息流', '08-社会与协作', '09-反馈与信任',
+] as const
+/** 维度号（1–9）→ 子目录名；越界即错（唯一写入入口校验）。 */
+export function perceptionDimDir(dim: number): string {
+  if (!Number.isInteger(dim) || dim < 1 || dim > PERCEPTION_DIM_DIRS.length) {
+    throw new MemoryStoreError('invalid-option', `perception dim must be an integer 1–9, got ${JSON.stringify(dim)}`)
+  }
+  return PERCEPTION_DIM_DIRS[dim - 1]!
+}
+/** dims 语法糖：维度 N → glob `主动感知/0N-*`（SQLite GLOB 的 `*` 跨 `/`，命中维度目录下条目文件）。 */
+export function perceptionDimGlob(dim: number): string {
+  return `${MEMORY_PERCEPTION_DIR}/${String(dim).padStart(2, '0')}-*`
+}
+/** 路径是否落在主动感知目录下（聚类排除/开关召回排除用）。 */
+export function isPerceptionPath(relPath: string): boolean {
+  return relPath === MEMORY_PERCEPTION_DIR || relPath.startsWith(MEMORY_PERCEPTION_DIR + '/')
+}
 /** Default memory tree folder inside a personal scope. */
 export const PERSONAL_MEMORY_FOLDER = '个人记忆图谱'
 
@@ -118,9 +141,15 @@ export function memoryEntryRelPath(type: PerEntryMemoryType, id: string): string
 /** 判断一个相对路径是否是 per-entry 文件。 */
 export function isPerEntryPath(relPath: string): boolean {
   const segs = relPath.split('/')
-  return segs.length === 2
-    && (segs[0] === 'preference' || segs[0] === 'lesson' || segs[0] === 'fact' || segs[0] === 'pitfall')
-    && segs[1]!.endsWith('.md')
+  if (segs.length === 2) {
+    return (segs[0] === 'preference' || segs[0] === 'lesson' || segs[0] === 'fact' || segs[0] === 'pitfall')
+      && segs[1]!.endsWith('.md')
+  }
+  // 三段感知路径：主动感知/0N-维度/<id>.md（设计 §5.5 索引接入②）。
+  return segs.length === 3
+    && segs[0] === MEMORY_PERCEPTION_DIR
+    && /^0[1-9]-/u.test(segs[1]!)
+    && segs[2]!.endsWith('.md')
 }
 /** 召回只读 active 行；缺省 status 视为 active（旧数据兼容）。 */
 export function entryIsActive(entry: { status?: string }): boolean {
@@ -181,6 +210,7 @@ export type MemoryStoreErrorCode =
   | 'not-found'
   | 'duplicate-key'
   | 'invalid-patch'
+  | 'invalid-option'
 
 export class MemoryStoreError extends Error {
   readonly code: MemoryStoreErrorCode
@@ -791,6 +821,59 @@ export class MemoryStore {
     return { entries: [...byId.values()], issues }
   }
 
+  /**
+   * 读主动感知观察条目：`主动感知/<维度子目录>/<id>.md`，递归一层。
+   * 与 readTypeEntries 同构的权威 join（SQLite entry_json 优先，frontmatter 回退），
+   * 但不按类型目录过滤——观察条目取现成 5 语义类型之一（fact/episodic 为主），
+   * 类型随 entry 自身。默认只返回 active；感知条目默认进召回池（strength=reference）。
+   */
+  private async readPerceptionEntries(includeInactive = false): Promise<{ entries: ListedMemoryEntry[]; issues: MemoryValidationIssue[] }> {
+    const issues: MemoryValidationIssue[] = []
+    const byId = new Map<string, ListedMemoryEntry>()
+    const metaById = this.meta === undefined ? undefined : await this.meta.listEntries()
+    let dimDirs: string[] = []
+    try {
+      dimDirs = (await readdir(this.absolute(MEMORY_PERCEPTION_DIR), { withFileTypes: true }))
+        .filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
+    } catch (error) {
+      if (!isErrnoCode(error, 'ENOENT') && !isErrnoCode(error, 'ENOTDIR')) throw error
+    }
+    for (const dimDir of dimDirs) {
+      const dirRel = `${MEMORY_PERCEPTION_DIR}/${dimDir}`
+      let names: string[] = []
+      try {
+        names = (await readdir(this.absolute(dirRel), { withFileTypes: true }))
+          .filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
+          .map(entry => entry.name).sort()
+      } catch (error) {
+        if (!isErrnoCode(error, 'ENOENT') && !isErrnoCode(error, 'ENOTDIR')) throw error
+      }
+      for (const name of names) {
+        const relPath = `${dirRel}/${name}`
+        const id = name.slice(0, -3)
+        if (byId.has(id)) continue
+        const metaEntry = metaById?.get(id)
+        if (metaEntry !== undefined) {
+          if (includeInactive || entryIsActive(metaEntry)) byId.set(id, { ...metaEntry, path: relPath } as ListedMemoryEntry)
+          continue
+        }
+        let text: string
+        try {
+          text = await readFile(this.absolute(relPath), 'utf8')
+        } catch (error) {
+          if (isErrnoCode(error, 'ENOENT')) continue
+          throw error
+        }
+        const parsed = parseMemoryEntries(stripSourcesSection(text))
+        issues.push(...parsed.issues)
+        for (const entry of parsed.entries) {
+          if (includeInactive || entryIsActive(entry)) byId.set(entry.id, { ...entry, path: relPath })
+        }
+      }
+    }
+    return { entries: [...byId.values()], issues }
+  }
+
   /** 写一个 per-entry 文件（path=id），返回相对路径。注入 seam 时降噪为零 frontmatter 并落 SQLite 权威。 */
   private async writePerEntryFile(type: PerEntryMemoryType, entry: AnyMemoryEntry): Promise<string> {
     const relPath = memoryEntryRelPath(type, entry.id)
@@ -804,12 +887,36 @@ export class MemoryStore {
   }
 
   /**
+   * 写一条主动感知观察条目（memory_record dim=1–9）：per-entry 文件落
+   * `主动感知/0N-维度/<id>.md`，系统并 tags=[perception, dim-N]（目录+tags 单一事实源）。
+   * 观察是带时点的信号：追加式新 id，不做跨目录 merge-key 去重（语义去重归守护 LLM）；
+   * 生命周期复用现成 status。SOP 不是观察类型（自有目录+晋升链），拒绝。
+   */
+  async writePerceptionEntry(input: MemoryEntryInput, dim: number): Promise<{ id: string; path: string; dim: number }> {
+    const dir = perceptionDimDir(dim)
+    const normalized = normalizeMemoryType(input.type) ?? input.type
+    if (normalized === 'sop') {
+      throw new MemoryStoreError('invalid-option', 'sop is not a perception observation type; SOPs live in the SOP directory')
+    }
+    const tags = [...new Set([...(input.tags ?? []), 'perception', `dim-${String(dim)}`])].sort()
+    const entry = this.materialize({ ...input, tags })
+    const relPath = `${MEMORY_PERCEPTION_DIR}/${dir}/${entry.id}.md`
+    const sources = await this.sourcesOptionsFor(entry)
+    if (this.meta === undefined) {
+      await writeFileAtomic(this.absolute(relPath), renderPerEntryFile(entry, sources))
+    } else {
+      await this.writePerEntryAtomic(entry.type as PerEntryMemoryType | 'episodic', entry, relPath, renderCleanPerEntryFile(entry, sources))
+    }
+    return { id: entry.id, path: relPath, dim }
+  }
+
+  /**
    * seam 模式的原子写：SQLite 权威先写，文件后写，失败补偿。
    * - putEntry 失败：文件零副作用，不留孤儿（旧「文件先写」顺序在此留永久孤儿）。
    * - 文件写失败：meta 回滚到写前快照——有旧行还原旧行，无旧行删新行。
    * - 回滚也失败：留审计记录（含完整 entry_json，可无损恢复）；恢复遍保留为兜底。
    */
-  private async writePerEntryAtomic(type: PerEntryMemoryType, entry: AnyMemoryEntry, relPath: string, text: string): Promise<void> {
+  private async writePerEntryAtomic(type: PerEntryMemoryType | 'episodic', entry: AnyMemoryEntry, relPath: string, text: string): Promise<void> {
     const meta = this.meta!
     const previous = await meta.getEntry(entry.id)
     await meta.putEntry(entry, relPath)
@@ -826,9 +933,9 @@ export class MemoryStore {
     }
   }
 
-  /** 回滚旧行的路径：目标文件仍在即原路径；lesson 迁移前旧文件在 pitfall/ 则还原到旧路径。 */
-  private async metaRollbackPath(type: PerEntryMemoryType, id: string, relPath: string): Promise<string> {
-    if (type === 'lesson' && !(await this.pathExists(relPath))) {
+  /** 回滚旧行的路径：目标文件仍在即原路径；规范 lesson/ 路径迁移前旧文件在 pitfall/ 则还原到旧路径。 */
+  private async metaRollbackPath(type: PerEntryMemoryType | 'episodic', id: string, relPath: string): Promise<string> {
+    if (type === 'lesson' && relPath.startsWith(`${MEMORY_ENTRY_DIRS.lesson}/`) && !(await this.pathExists(relPath))) {
       const legacy = `pitfall/${id}.md`
       if (await this.pathExists(legacy)) return legacy
     }
@@ -1196,6 +1303,10 @@ export class MemoryStore {
       found.push(...entries)
     }
 
+    // 主动感知观察：三段 per-entry，与五面并列进召回池（设计 §5.1/§5.5④）。
+    const perception = await this.readPerceptionEntries()
+    found.push(...perception.entries)
+
     const logs = await this.listLogs()
     for (const log of [...logs].sort((left, right) => (left.date < right.date ? 1 : left.date > right.date ? -1 : 0))) {
       const doc = await this.readDocument(log.path)
@@ -1464,8 +1575,22 @@ export class MemoryStore {
     type RecoverableEntry = Extract<AnyMemoryEntry, { type: PerEntryMemoryType }>
     interface Candidate { relPath: string; type: PerEntryMemoryType; entry: RecoverableEntry; supersedesDisplay?: string; notes: string[] }
     const candidates: Candidate[] = []
-    for (const dir of ['preference', 'lesson', 'fact', 'pitfall'] as const) {
-      const type: PerEntryMemoryType = dir === 'pitfall' ? 'lesson' : dir
+    // 感知维度子目录（递归一层）：目录不承载类型，恢复时按可恢复类型依次推断。
+    let perceptionDirs: string[] = []
+    try {
+      perceptionDirs = (await readdir(this.absolute(MEMORY_PERCEPTION_DIR), { withFileTypes: true }))
+        .filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
+    } catch (error) {
+      if (!isErrnoCode(error, 'ENOENT') && !isErrnoCode(error, 'ENOTDIR')) throw error
+    }
+    const scanDirs: Array<{ dir: string; type?: PerEntryMemoryType }> = [
+      { dir: 'preference', type: 'preference' },
+      { dir: 'lesson', type: 'lesson' },
+      { dir: 'fact', type: 'fact' },
+      { dir: 'pitfall', type: 'lesson' },
+      ...perceptionDirs.map(dimDir => ({ dir: `${MEMORY_PERCEPTION_DIR}/${dimDir}` })),
+    ]
+    for (const { dir, type } of scanDirs) {
       let names: string[] = []
       try {
         names = (await readdir(this.absolute(dir), { withFileTypes: true }))
@@ -1479,7 +1604,7 @@ export class MemoryStore {
         const relPath = `${dir}/${name}`
         const metaEntry = metaById.get(id)
         if (metaEntry !== undefined) {
-          if (normalizeMemoryType(metaEntry.type) !== type) recoveryNotes.push(`${relPath}: skipped (meta type mismatch)`)
+          if (type !== undefined && normalizeMemoryType(metaEntry.type) !== type) recoveryNotes.push(`${relPath}: skipped (meta type mismatch)`)
           continue
         }
         if (tombstoned.has(id)) {
@@ -1492,18 +1617,36 @@ export class MemoryStore {
         if (!isCleanMemoryFile(text)) continue
         const info = await stat(absolute)
         const hint = hints?.get(relPath)
-        const recovered = recoverMemoryEntryFromCleanFile(type, id, text, {
+        const recoveryOptions = {
           ...(hint === undefined ? {} : { hints: hint }),
           fallbackCreatedAt: info.mtime.toISOString(),
           locale: this.locale,
-        })
+        }
+        let recovered: ReturnType<typeof recoverMemoryEntryFromCleanFile>
+        let resolvedType: PerEntryMemoryType
+        if (type !== undefined) {
+          recovered = recoverMemoryEntryFromCleanFile(type, id, text, recoveryOptions)
+          resolvedType = type
+        } else {
+          // 感知目录不承载类型：按可恢复类型依次尝试，必需字段齐全者胜出（确定性顺序）。
+          const attempts = (['fact', 'lesson', 'preference'] as const)
+            .map(candidateType => ({ candidateType, result: recoverMemoryEntryFromCleanFile(candidateType, id, text, recoveryOptions) }))
+          const hit = attempts.find(attempt => attempt.result.entry !== undefined)
+          if (hit === undefined) {
+            recoveryNotes.push(`${relPath}: unrecoverable (perception type unknown)`)
+            continue
+          }
+          recovered = hit.result
+          resolvedType = hit.candidateType
+          recovered.notes.push(`type=${resolvedType}(inferred)`)
+        }
         if (recovered.entry === undefined) {
           recoveryNotes.push(`${relPath}: unrecoverable (${recovered.notes.join('; ')})`)
           continue
         }
         candidates.push({
           relPath,
-          type,
+          type: resolvedType,
           entry: recovered.entry as RecoverableEntry,
           ...(recovered.supersedesDisplay === undefined ? {} : { supersedesDisplay: recovered.supersedesDisplay }),
           notes: recovered.notes,

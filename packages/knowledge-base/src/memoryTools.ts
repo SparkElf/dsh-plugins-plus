@@ -32,10 +32,11 @@ import {
   renderMemoryContextMarkdown,
   resolveMemoryContext,
   SYSTEM_POLICY_MARKER,
+  type MemoryGlobFilters,
   type MemoryContextResult,
 } from './memoryContext.ts'
 import { runGuardianPass, type GuardianResult } from './memoryGuardian.ts'
-import type { MemoryMetaSeam } from './memoryStore.ts'
+import { MEMORY_PERCEPTION_DIR, perceptionDimGlob, type MemoryMetaSeam } from './memoryStore.ts'
 
 /** The Host operations the runtime memory tools compose. */
 export interface MemoryToolHost {
@@ -64,10 +65,16 @@ export interface MemoryToolHost {
   /** Whether personal memory is enabled for this caller; a paused user gets no personal entries. */
   isMemoryEnabled?(viewer: GraphViewer): Promise<boolean> | boolean
   /**
+   * 主动型智能体总开关（settings key `proactive.enabled`，由 proactive-toggle 包声明）。
+   * off 时主动感知条目退出召回（普通记忆/日常召回不受影响）；缺省按 true。
+   */
+  isProactiveEnabled?(viewer: GraphViewer): Promise<boolean> | boolean
+  /**
    * 个人记忆 FTS/BM25 召回 seam（与 kb_search 同套）：给定记忆根与查询，返回按相关性
    * 排序的 entry id。由 Host 注入 searchMemoryIndex；缺省时 query 模式退化为包含匹配。
+   * filters 为记忆根相对 GLOB 集（exclude 优先），Host 映射成索引全路径做 SQL 预过滤。
    */
-  searchPersonalMemory?(memoryRoot: string, query: string): Promise<string[]>
+  searchPersonalMemory?(memoryRoot: string, query: string, filters?: MemoryGlobFilters): Promise<string[]>
   /** 个人记忆元信息权威 seam（按调用者构造）；注入后读取面以 SQLite 为权威 join 干净 md。 */
   memoryMeta?(viewer: GraphViewer): MemoryMetaSeam | undefined
   /** 治理计数权威索引库路径；注入后读 SQLite kb_rule_governance，JSON 仅兼容回退。 */
@@ -155,10 +162,16 @@ function createMemoryContextTool(host: MemoryToolHost, name = 'memory_search'): 
       + 'limit with explicit total/has_more and next offset, so a large memory never overflows one call. '
       + 'When personal memory is paused, personal entries and internalized copies are omitted '
       + 'but department/global policy and shared memory still apply. Read-only: this tool never writes bindings '
-      + 'or documents.',
+      + 'or documents. Proactive-perception observations (主动感知/0N-* folders) are part of default recall '
+      + '(strength=reference); when the proactive agent is disabled (proactive.enabled=false) they are excluded '
+      + 'while ordinary memory is unaffected. include_globs/exclude_globs/dims narrow the entry file set '
+      + '(SQLite GLOB on memory-root-relative paths; exclude wins over include∪dims).',
     parameters: {
       query: { type: 'string', description: 'Optional recall query. When set, personal memory is searched via FTS/BM25 (same engine as kb_search) and only matching entries are returned, ranked by relevance. Omit for the full paginated browse.' },
       includeUniversal: { type: 'boolean', description: 'Include universal/general-must (strength=must) policy entries. Default false: they are resident in AGENTS.md and excluded from default recall.' },
+      include_globs: { type: 'array', items: { type: 'string' }, description: 'OR-hit entry file set (SQLite GLOB on memory-root-relative paths; * crosses /, ? one char, [abc] class). Restricts recall to matching files; omit = no restriction.' },
+      exclude_globs: { type: 'array', items: { type: 'string' }, description: 'Excluded entry file set (same GLOB syntax); takes priority over include_globs/dims — a path hitting both is excluded.' },
+      dims: { type: 'array', items: { type: 'number' }, description: 'Perception dimensions 1–9 (syntax sugar): each N expands to 主动感知/0N-* merged into the include set. Orthogonal to the 5 semantic types (9 dimensions describe the observation angle).' },
       format: { type: 'string', description: 'markdown (default) or json.' },
       limit: { type: 'number', description: 'Page size; default 20, max 200. Small default keeps one call bounded.' },
       offset: { type: 'number', description: 'Page start; default 0. Use the returned nextOffset to continue.' },
@@ -168,9 +181,25 @@ function createMemoryContextTool(host: MemoryToolHost, name = 'memory_search'): 
       },
     },
     output: textOutput,
-    execute: async (args: { query?: string; format?: string; maxChars?: number; limit?: number; offset?: number; includeUniversal?: boolean }) => run(async () => {
+    execute: async (args: { query?: string; format?: string; maxChars?: number; limit?: number; offset?: number; includeUniversal?: boolean; include_globs?: unknown; exclude_globs?: unknown; dims?: unknown }) => run(async () => {
       const viewer = await host.resolveCaller()
       const enabled = host.isMemoryEnabled === undefined ? true : await host.isMemoryEnabled(viewer)
+      // 检索三参：dims 展开成 主动感知/0N-* 并入 include；exclude 优先。
+      // 工具入参是真实边界：dims 越界/非整数即拒（明确合同），globs 只收非空字符串。
+      const dims = Array.isArray(args.dims) ? args.dims : []
+      for (const dim of dims) {
+        if (typeof dim !== 'number' || !Number.isInteger(dim) || dim < 1 || dim > 9) {
+          throw new KnowledgeToolError('invalid', 'dims must be integers 1–9 (perception dimensions)')
+        }
+      }
+      const globStrings = (value: unknown): string[] => Array.isArray(value)
+        ? value.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+        : []
+      const includeGlobs = [...globStrings(args.include_globs), ...dims.map(dim => perceptionDimGlob(dim as number))]
+      const excludeGlobs = globStrings(args.exclude_globs)
+      // 总开关 off：主动感知条目退出召回（追加排除 glob）；普通记忆/日常召回不受影响。
+      const proactiveEnabled = host.isProactiveEnabled === undefined ? true : await host.isProactiveEnabled(viewer)
+      if (!proactiveEnabled) excludeGlobs.push(`${MEMORY_PERCEPTION_DIR}/*`)
       const allGraphs = await host.loadGraphs(viewer)
       // Shared memory is published by the department/global scope, not learned by
       // the user; pausing personal memory does not remove it (design §22.2 keeps
@@ -206,6 +235,8 @@ function createMemoryContextTool(host: MemoryToolHost, name = 'memory_search'): 
         ...(host.searchPersonalMemory === undefined ? {} : { searchPersonalMemory: host.searchPersonalMemory }),
         ...(memoryMeta === undefined ? {} : { memoryMeta }),
         ...(host.governanceIndexPath === undefined ? {} : { governanceIndexPath: host.governanceIndexPath }),
+        ...(includeGlobs.length === 0 ? {} : { includeGlobs }),
+        ...(excludeGlobs.length === 0 ? {} : { excludeGlobs }),
       })
       // Universal (strength=must) rules are resident in AGENTS.md: default
       // recall returns reference/scene memory only; includeUniversal=true
