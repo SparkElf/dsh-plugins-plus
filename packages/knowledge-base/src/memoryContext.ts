@@ -134,6 +134,12 @@ export interface MemoryContextEntry {
   updatedAt?: string
   /** query 召回时个人 entry 的 BM25 名次（1 起）；无 query 浏览时缺省。 */
   ftsRank?: number
+  /**
+   * Scene summary only: the cue matched through trigram windows alone, no
+   * whole query token. Partial hits rank below personal BM25 hits so an
+   * exact-match entry is never buried under fuzzy scene navigation.
+   */
+  queryPartialHit?: boolean
   /** Scene summary only: number of member documents (`has_member` edges). */
   memberCount?: number
   /** True when `body` is a query-recall snippet window, not the full entry text. */
@@ -372,7 +378,8 @@ export async function resolveMemoryContext(input: MemoryContextInput): Promise<M
     }
   }
 
-  entries.sort(compareEntries)
+  const queryActive = (input.query?.trim() ?? '') !== ''
+  entries.sort((left, right) => compareEntries(left, right, queryActive))
   // No custom size truncation: return every entry in priority order (redline
   // first) and let the Host's generic tool-output spill/truncation handle an
   // oversized result. Ordering keeps redlines at the head, so a tail cut or a
@@ -790,6 +797,9 @@ async function resolveSceneSummaries(
   if (names.length === 0) return []
 
   const terms = queryTerms(query)
+  // Whole query tokens (no trigram windows): a cue containing one is a
+  // confident navigation hit; trigram-only matches are fuzzy fallbacks.
+  const wholeTerms = query.trim().toLowerCase().split(/\s+/u).filter(term => term !== '')
   const folder = basename(personalMemoryRoot)
   const scopeRoot = dirname(personalMemoryRoot)
   const graph = graphs.find(candidate => candidate.manifest.id === PERSONAL_MEMORY_GRAPH_ID
@@ -870,7 +880,7 @@ async function resolveSceneSummaries(
     else siblings.push(child)
   }
 
-  const hits: Array<{ entry: MemoryContextEntry; score: number; ownScore: number }> = []
+  const hits: Array<{ entry: MemoryContextEntry; score: number; ownScore: number; wholeScore: number }> = []
   for (const doc of docs.values()) {
     if (doc.archived) continue
     const ownHay = `${doc.title}\n${doc.cues}`.toLowerCase()
@@ -890,6 +900,7 @@ async function resolveSceneSummaries(
     const ancestorHay = ancestors.map(ancestor => `${ancestor.title}\n${ancestor.cues}`).join('\n').toLowerCase()
     const score = terms.filter(term => ownHay.includes(term) || ancestorHay.includes(term)).length
     if (score === 0) continue
+    const wholeScore = wholeTerms.filter(term => ownHay.includes(term) || ancestorHay.includes(term)).length
     const viaAncestor = ownScore === 0
       ? ancestors.find(ancestor => terms.some(term => `${ancestor.title}\n${ancestor.cues}`.toLowerCase().includes(term)))?.sceneId
       : undefined
@@ -913,6 +924,7 @@ async function resolveSceneSummaries(
     hits.push({
       score,
       ownScore,
+      wholeScore,
       entry: {
         mode: 'scene',
         graphId: PERSONAL_MEMORY_GRAPH_ID,
@@ -932,6 +944,7 @@ async function resolveSceneSummaries(
         path: `${MEMORY_SCENES_DIR}/${doc.name}`,
         privacy: 'private',
         memberCount,
+        ...(wholeScore === 0 ? { queryPartialHit: true } : {}),
         body,
         nonOverridable: false,
         chars: doc.title.length + body.length + ENTRY_METADATA_CHARS,
@@ -940,7 +953,9 @@ async function resolveSceneSummaries(
   }
   // Scene boost: more matched query terms = more relevant scene; an own-cue hit
   // outranks an inherited-only hit at equal score; id breaks remaining ties.
-  hits.sort((left, right) => right.score - left.score || right.ownScore - left.ownScore
+  // Whole-token hits lead trigram-only hits so confident navigation stays on top.
+  hits.sort((left, right) => (right.wholeScore > 0 ? 1 : 0) - (left.wholeScore > 0 ? 1 : 0)
+    || right.score - left.score || right.ownScore - left.ownScore
     || compareText(left.entry.sourceId, right.entry.sourceId))
   return hits.map((hit, index) => ({ ...hit.entry, ftsRank: index + 1 }))
 }
@@ -1237,6 +1252,21 @@ function entryTier(entry: MemoryContextEntry): number {
 }
 
 /**
+ * Query-mode priority: rules still lead, then confident scene navigation
+ * (whole-token cue hits), then the personal BM25 answers, then fuzzy scene
+ * matches; entries the query never hit sink below all of them. Without this,
+ * hundreds of subscribed graph edges that never matched the query bury the
+ * exact-match hits on the last page and query recall reads as "no results".
+ * Browse mode (no query) keeps the plain tier order.
+ */
+function queryTier(entry: MemoryContextEntry): number {
+  if (entry.nonOverridable || entry.enforced || entry.strength === 'must') return 0
+  if (entry.ftsRank === undefined) return 4
+  if (entry.mode === 'scene') return entry.queryPartialHit === true ? 3 : 1
+  return 2
+}
+
+/**
  * Inside the shared/episodic tier, keep curated department context before raw
  * personal history, so a budget that fits only one still keeps the published one.
  */
@@ -1244,7 +1274,11 @@ function sharedTierRank(entry: MemoryContextEntry): number {
   return entry.mode === 'shared' ? 0 : 1
 }
 
-function compareEntries(left: MemoryContextEntry, right: MemoryContextEntry): number {
+function compareEntries(left: MemoryContextEntry, right: MemoryContextEntry, queryActive = false): number {
+  if (queryActive) {
+    const query = queryTier(left) - queryTier(right)
+    if (query !== 0) return query
+  }
   const leftTier = entryTier(left)
   const tier = leftTier - entryTier(right)
   if (tier !== 0) return tier
