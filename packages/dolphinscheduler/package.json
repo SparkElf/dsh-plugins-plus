@@ -1,6 +1,7 @@
 {
   "name": "@sparkelf/dsh-dolphinscheduler",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "icon": "./icon.svg",
   "description": "DolphinScheduler operations skill pack for DeepSeek Harness: version-probed REST API guidance (3.3.0 primary, 2.x fallback), token auth handling, workflow/instance operations with per-action user approval, and curl templates verified against a live 3.3.0 standalone server.",
   "type": "module",
   "main": "./lib/index.js",
@@ -24,6 +25,7 @@
     "skills/dolphinscheduler-ops/SKILL.md",
     "skills/dolphinscheduler-ops/i18n/*.json",
     "skills/dolphinscheduler-ops/references/*.md",
+    "icon.svg",
     "README.md",
     "LICENSE"
   ],
