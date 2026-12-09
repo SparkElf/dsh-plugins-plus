@@ -21,7 +21,7 @@
                                      ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
 │ 2. 记忆与触发底座（复用记忆三层 + 前瞻线索表 + 待拍板队列）                │
-│  • 洞察门控：离散标签(tags) + 成熟度状态机(maturity) + 信源锚点(source_refs)│
+│  • 洞察门控：离散标签(tags) + ≥2 独立信源布尔判 + 信源锚点(source_refs)      │
 │  • 无词匹配：写入扩写 + 读取扩写（小规模走 Cache 直判，大规模走粗召+精排）  │
 │  • 三轨唤醒：会话结束(守护 dream) | 离线静默规划(Idle Planner) | 线索/事件命中│
 └────────────────────────────────────┬────────────────────────────────────┘
@@ -41,7 +41,7 @@
 四条硬设计约束锁死在架构底线：
 
 * **零副作用默认态：** 默认启用的后台任务严格限定在**只读 + 沙盒草稿**范围，只做调研、分析、起草和优化 Diff，不改原文件、不发外部消息。
-* **确定性门控替代打分：** 砍掉大模型自评浮点数分数，统一用「标签 + 成熟度状态机 + 独立信源数」控制是否允许交付。
+* **确定性门控替代打分：** 砍掉大模型自评浮点数分数，统一用「离散标签 + ≥2 独立信源布尔判」控制是否允许交付。
 * **读写双向扩写：** 写入前瞻线索时往未来场景扩写，触发读取时对当前语境做上位语义扩写，用最朴素的方式拉高交集命中率。
 * **全量记录、克制露面：** 后台一切动作先落记录（提案队列 meta + 现成记忆审计链），非紧急产出不弹窗，优先在用户回归时聚合交付。
 
@@ -65,26 +65,36 @@
 底座映射：维 1=主线节点+承诺记忆（§3）；维 2/3/4=会话记录+操作日志+图边+模式发现信号；维 5=会话活动时间线→user_load；维 6 能力自检=现成工具清单/cordis_inspect，其余=system-patrol/连接器插件；维 7=web_search/web_fetch/RSS 插件；维 8=group-chat/连接器插件；维 9=提案队列 user_feedback+冷却/主动权状态（settings/meta）。
 
 <a id="zh-3"></a>
-### 3. 核心数据底座（2 扩 + 1 新 + 1 队列）
+### 3. 核心数据底座（1 文件夹维度 + 1 新小表 + 1 队列）
 
-记忆现底座为 **per-entry md 文件 + SQLite meta 权威 + Relate 图**三层，不另建记忆表；结构化新增仅一张线索小表与一个待拍板队列：
+记忆现底座为 **per-entry md 文件 + SQLite meta 权威 + Relate 图**三层，不另建记忆表、**不加状态机**；新增维度用**目录**表达（与现类型文件夹同构），结构化新增仅一张线索小表与一个待拍板队列：
 
-#### 3.1 记忆与洞察（5 语义类型锁死；洞察形态走现成 tags；新增唯一正交轴 maturity）
+#### 3.1 新增维度=「主动感知」文件夹（9 维子文件夹记录观察结果）
 
-现记忆语义类型封闭 5 维（preference/lesson/episodic/fact/sop，设计锁死不加 type）；正交轴已有 strength/privacy/origin/status(+superseded_by)/factKind/sopStatus/tags/图边。普通事实、跨线洞察、行为摩擦、记忆冲突全部复用现记忆三层（per-entry md + kb_memory_meta + 图节点）：
+在个人记忆目录下新建 `主动感知/` 文件夹，下按 9 维子文件夹存放感知观察条目（现成 per-entry md 格式 + meta 权威行，零 schema 改动）：
 
-* **洞察形态不建新类型**：insight | cross_thread | friction | blindspot | conflict 落**现成 `tags_json` 列**（零扩列），与 5 语义类型正交分流。
-* **新增唯一正交轴 `maturity`**（meta 扩一列）：hypothesis(苗头) → ready(可交付) → confirmed / dismissed。它与 `status` 正交：status 管"行还活不活"（active/superseded/archived），maturity 管"洞察能不能交付"。
-* `source_refs` 复用现成 sources/evidence 锚点（零扩列）；`related_thread_ids` 跨线关联走**现成图边**（不另建关联表）。
+```text
+主动感知/
+  01-主线与目标/      02-行为规律与摩擦/   03-跨主题关联/
+  04-认知与盲区/      05-情绪与负荷/       06-工具与环境/
+  07-外部信息流/      08-社会与协作/       09-反馈与信任/
+```
 
-洞察示例（tags+maturity 分流，非新类型）：
+* 观察条目=`type` 仍取现成 5 语义类型之一（fact/episodic 为主）+ `tags=[perception, dim-N, insight|cross_thread|friction|blindspot|conflict…]`；**5 语义类型锁死不动**，维度由文件夹+tags 表达。
+* **洞察交付门控=布尔判**：tags 含 insight/cross_thread 且 `source_refs` ≥2 条独立会话/文档锚点且指向明确工程后果 → 才允许进发现卡/简报；否则只作观察存档不打扰。**不设状态机**（不增加用户理解负担）。
+* 观察条目**默认不进用户记忆召回池**（供触发器/Idle Planner 读；用户问"你观察到什么"时定向读），防观察噪声污染日常召回；生命周期复用现成 status（active/archived）+ 核销标记。
+* `source_refs` 复用现成 sources/evidence 锚点；跨线关联走**现成图边**；主线/承诺字段落 scene 节点 frontmatter（§3.2），不碰记忆表结构。
+
+索引接入注（P1 必改）：现扫描根硬编码 {preference, lesson, fact} + 记忆日志/SOP，`isPerEntryPath` 只认两段路径 → 三段感知路径（主动感知/0N-维度/条目.md）需 P1 四处改动：① 扫描根加 `主动感知/*`；② `isPerEntryPath` 扩展认三段；③ meta populate + FTS sync 覆盖感知目录；④ 默认召回排除感知目录。图谱保持场景分类（含 has_subscene 层次），感知观察默认不挂 scene。
+
+观察条目示例：
 
 ```json
 {
   "id": "mem_102",
   "type": "fact",
-  "tags": ["insight", "cross_thread"],
-  "maturity": "hypothesis",
+  "path": "主动感知/03-跨主题关联/mem_102.md",
+  "tags": ["perception", "dim-3", "insight", "cross_thread"],
   "content": "项目 A 的调度网关可直接复用项目 B 已写的队列限流逻辑",
   "source_refs": [
     {"session_id": "s_12", "excerpt": "..."},
@@ -154,7 +164,7 @@
 每次会话结束静默执行，零打扰。**记忆唯一写入者=守护**，本轨不另建管道、不立第二记忆权威：
 
 1. 更新主线节点（新建/推进主线、抽取新增承诺、核销已完成项）。
-2. 抽取记忆（普通记忆、冲突标记、单次苗头洞察置为 `hypothesis`，若有独立新证据补齐则升级为 `ready`）。
+2. 抽取记忆与感知观察（普通记忆、冲突标记；洞察观察落「主动感知」文件夹，≥2 独立信源才够格交付）。
 3. 若对话中出现"以后/下次遇到 XX 就 YY"的条件意图，顺手做**写入扩写**并落入 `prospective_cues`。
 
 轨 B/C 与定时心跳**只读记忆**；产物写提案队列（沙盒 md+meta，非记忆权威）/cues 状态/settings 冷却，不直接写记忆条目。冲突体检/僵尸主线剪枝=守护复核队列扩展。
@@ -163,7 +173,7 @@
 
 用户长时间无活动（如静默 ≥6h 或夜间低峰）且未达每日预算时唤醒（落心跳会话，schedule `target=new_once`）：
 
-1. 读取 Top 3 活跃主线（跨 ≥2 会话且 `allow_proactive_work == true`）、`maturity == ready` 的洞察、当前可用只读工具（`has_web_search` / `has_workspace_read`）。
+1. 读取 Top 3 活跃主线（跨 ≥2 会话且 `allow_proactive_work == true`）、够格交付的洞察观察（≥2 独立信源布尔判）、当前可用只读工具（`has_web_search` / `has_workspace_read`）。
 2. 自主裁决本次静默周期要干的 **1~2 项高价值只读任务**（有网且有选型缺口→联网出研报；无网但停在设计态→起草 A/B 设计方案；有近期未定稿文档→红队评审出优化 Diff；无高价值事项→直接 `SLEEP` 不硬凑）。
 3. 产出写入沙盒暂存区（proactive_proposals，pending_return），**不主动弹窗**，等用户下次回归合并渲染。
 
@@ -182,7 +192,7 @@
 
 | 措施大类 | 原子任务（对应独立 Prompt） | 默认 / 插件 | 执行边界与既有系统衔接 |
 | --- | --- | --- | --- |
-| **1. 发现告知与预警** | ① 跨线洞察与规律汇报<br>② 风险/盲区/外部异动预警<br>③ 回归与节律聚合简报 | ①③ 默认<br>② 按需插件 | 只推 `maturity == ready` 且带信源的洞察；简报作为低优信息统一收口 |
+| **1. 发现告知与预警** | ① 跨线洞察与规律汇报<br>② 风险/盲区/外部异动预警<br>③ 回归与节律聚合简报 | ①③ 默认<br>② 按需插件 | 只推 ≥2 独立信源且带工程后果的洞察观察；简报作为低优信息统一收口 |
 | **2. 低危预推进与生产** | ④ 主线方案预研与起草<br>⑤ 既有方案红队评审与优化 Diff<br>⑥ 联网搜索与调研报告<br>⑦ 高频疑问知识断层速查表<br>⑧ 会前备料与常规来信预起草 | ④⑤⑥⑦ 默认<br>⑧ 按需插件 | **严格只读沙盒**，产出放暂存区等拍板；⑥ 按 `has_web_search` 自动降级 |
 | **3. 沉淀、固化与减负** | ⑨ 重复摩擦固化为规则/技能<br>⑩ 碎片归档、日程同步与承诺核销<br>⑪ 记忆冲突体检与僵尸主线剪枝 | ⑨⑪ 默认<br>⑩ 按需插件 | ⑨ 复用现有 SOP 晋升链；⑪ 复用守护冲突复核队列并扩充为统一提案队列 |
 | **4. 状态适配与节奏护航** | ⑫ 专注护航与非紧急延迟送达<br>⑬ 停滞主线/承诺的最小启动助推<br>⑭ 高负荷降维呈现与不可逆操作刹车 | 全部默认 | 靠第 5 维负荷状态动态调节 `urgency` 和呈现粒度 |
@@ -225,7 +235,7 @@
 #### 6.2 五道硬护栏（防刷屏、防烧钱、防乱动、防幻觉）
 
 1. **每日硬预算：** 配置 `max_daily_wakes`（如 3 次）、`max_daily_tokens`（后台总预算）、`max_daily_deliveries`（非 P0 主动露面次数上限），落 settings namespace `proactive-agent`，轨 B 唤醒前读闸。单次离线无论持续 8 小时还是 7 天，最多产出 1 次深度预研，不重复堆垃圾。
-2. **反伪洞察门控：** `insight` 和 `cross_thread` 类记录必须满足「≥2 条独立会话/文档 `source_refs`」且「指向明确工程/决策后果（可复用、有冲突或同根因）」，否则永停留在 `hypothesis`。
+2. **反伪洞察门控（布尔判，无状态机）：** `insight` 和 `cross_thread` 类观察必须满足「≥2 条独立会话/文档 `source_refs`」且「指向明确工程/决策后果（可复用、有冲突或同根因）」才允许交付；不满足只作观察存档，永不主动打扰。
 3. **隐式反馈衰减（第 9 维闭环）：** 用户的每次 accept / edit / ignore / reject 回写 proposals meta `user_feedback`；同一主线或同类任务连续 2 次被忽略或拒绝，自动拉长冷却期或将该主线 `allow_proactive_work` 置 false（落 settings/meta）。
 4. **分级写权限（Custom Rules）：** 只读分析默认放行；涉及修改正式文件、执行修复命令或外发消息，强制走人工审批或用户显式放开的 allowlist。
 5. **输入面门控（禁补造）：** 任何任务无真实输入源→NO_ACTION，禁模型补造输入。1:1 会话且无第三方承诺证据→NO_ACTION（防幻觉抽承诺）；会议/日程类无连接器且无用户显式会议信息→NO_ACTION（禁猜会议）。输入源三态=连接器 / 群聊 / 用户显式，逐件门控为其特例。
@@ -234,7 +244,7 @@
 ### 7. 基于现有底座的三阶段落地路线
 
 1. **Phase 1：跑通最小元内核（零新外部依赖）**
-   * 底座扩列与新建：kb_memory_meta `maturity`/`source_refs` 扩列 + 主线节点 frontmatter 扩列（stage/due_at/allow_proactive_work/mention_sessions）+ `prospective_cues` 新小表 + `proactive_proposals` 队列含 user_feedback（不建 memories/threads/audit 表）。
+   * 底座新建：个人记忆目录「主动感知」文件夹+9 维子文件夹（观察条目，零 schema 改动）+ 主线节点 frontmatter 扩字段（stage/due_at/allow_proactive_work/mention_sessions）+ `prospective_cues` 新小表 + `proactive_proposals` 队列含 user_feedback（不建 memories/threads/audit 表、不加状态机）。
    * 扩展守护 dream 管道：主线更新、承诺提取、苗头洞察标记、前瞻线索写入扩写。
    * 接通「小清单 + Prompt Cache」前瞻线索匹配与 dsh genui 统一载荷输出；输入面门控上线。
 2. **Phase 2：上线离线静默预推进与回归简报**
@@ -295,9 +305,9 @@
 | 维 | 数据源（现成） | 采集时机 | 计算/挖掘方式 | 落点 |
 | --- | --- | --- | --- | --- |
 | 1 目标与主线 | 会话 transcript + 现记忆图谱 scene 节点 | 轨 A dream（会话结束） | 守护 LLM 抽取主线/承诺/阶段；mention_sessions=场景成员会话数累加 | scene 节点 frontmatter（stage/due_at/allow_proactive_work）+ type=commitment 记忆 |
-| 2 行为规律与摩擦 | 工具调用轨迹/操作日志（session events） | 轨 A dream + 每日 21:30 扫描 | 同操作签名聚类计数 ≥3 → friction 信号；作息窗=活动时间戳分布 | meta tags=friction + 计数列 |
-| 3 跨主题关联 | 图边 + 近期 scene 成员 | 每周日 20:30（A2） | 共现统计粗召 + 守护 LLM 判"可复用/同根因/前提冲突" | insight/cross_thread 记忆（maturity=hypothesis，≥2 独立信源才 ready） |
-| 4 认知与盲区 | memory_search 空返/同问反复记录 + 冲突标记 | 轨 A dream | 重复疑问计数 + 与新结论矛盾的旧记忆标记 | blindspot/conflict tags + 守护复核队列 |
+| 2 行为规律与摩擦 | 工具调用轨迹/操作日志（session events） | 轨 A dream + 每日 21:30 扫描 | 同操作签名聚类计数 ≥3 → friction 信号；作息窗=活动时间戳分布 | 主动感知/02 观察条目（friction tags+计数） |
+| 3 跨主题关联 | 图边 + 近期 scene 成员 | 每周日 20:30（A2） | 共现统计粗召 + 守护 LLM 判"可复用/同根因/前提冲突" | 主动感知/03 观察条目（insight tags；≥2 独立信源才交付） |
+| 4 认知与盲区 | memory_search 空返/同问反复记录 + 冲突标记 | 轨 A dream | 重复疑问计数 + 与新结论矛盾的旧记忆标记 | 主动感知/04 观察条目 + 守护复核队列 |
 | 5 情绪与负荷 | 会话活动时间线（last_active/连续时长/深夜窗） | 实时派生（读时算） | 规则：深夜+高强度→busy；静默时长→idle | user_load（载荷注入，不落库） |
 | 6 工作区与工具 | cordis_inspect/工具清单；system-patrol 探针 | 能力自检每次唤醒；巡检 10min | 清单 diff + 阈值比对 | 能力快照（settings）；越界→任务 16 |
 | 7 外部信息流 | web_search/web_fetch/RSS 插件 | 任务 12/13 定时 | 兴趣画像过滤（记忆偏好） | 信号→proposals |
@@ -306,10 +316,10 @@
 
 #### 9.2 感知怎么转化为任务（信号 → 触发 → 执行 → 交付）
 
-1. **写信号**：感知只写信号落点（meta tags/maturity/计数、scene frontmatter、cues、悬空队列），**不直接触发打扰**。
+1. **写信号**：感知只写信号落点（主动感知文件夹观察条目/tags/计数、scene frontmatter、cues、悬空队列），**不直接触发打扰**。
 2. **触发器读信号选任务**：
-   - 轨 A（dream 钩子）：产出 hypothesis/ready 洞察 + cues 写入扩写 + 主线/承诺更新；
-   - 轨 B（心跳 schedule）：Idle Planner 读「ready 洞察 + 主线×空闲窗 + 能力快照 + 预算三闸」→ 裁决 1–2 项任务 → 按 `references/tasks/<件>.md` 的生产级 prompt 派 Worker/子代理执行；
+   - 轨 A（dream 钩子）：产出洞察观察（主动感知文件夹）+ cues 写入扩写 + 主线/承诺更新；
+   - 轨 B（心跳 schedule）：Idle Planner 读「够格洞察观察 + 主线×空闲窗 + 能力快照 + 预算三闸」→ 裁决 1–2 项任务 → 按 `references/tasks/<件>.md` 的生产级 prompt 派 Worker/子代理执行；
    - 轨 C（会话首轮/主题切换/事件）：cue 匹配三态 → HIT_INJECT 会话内无感注入。
 3. **执行边界**：只读沙盒；产物=六要素提案 md 入 proactive_proposals（pending_return）；写操作一律审批。
 4. **交付**：回归时简报聚合 proposals → 统一载荷投超级助手会话 → 用户 actions 回写反馈 → 冷却/主动权调节（闭环回维 9）。
@@ -347,8 +357,8 @@
 - 免打扰窗默认 23:00–08:00（可配）：窗内 high 降级 L2 简报，P0（安全/不可逆风险）除外；busy（第 5 维）同降级。
 - 静音开关：用户「这类别再说」→ 该 intent_type/主线 dismissed + 冷却永久，落 settings；回归简报不再聚合该类。
 
-#### 10.3 成熟度与队列生命周期
-- maturity：hypothesis→ready 由守护 dream 判（≥2 独立信源+工程后果）；ready 交付被 accept→confirmed；dismiss/reject→dismissed；confirmed/dismissed 不再交付。
+#### 10.3 观察条目与队列生命周期
+- 观察条目：守护 dream 写入主动感知文件夹；交付门控=≥2 独立信源布尔判；交付被 accept/dismiss 回写 proposals.user_feedback；观察本身核销/归档复用现成 status。
 - proposals 状态机：pending_return → delivered（回归简报渲染）→ accepted/edited/rejected/ignored（actions 回写）；**过期清理**：pending >30d 未拍板→archived（简报不再列，可查）；delivered 无反馈 7d→ignored 计反馈衰减。
 - cues 治理：once 触发→fired；recurring 触发后冷却 7d 再 active；active 上限 200，溢出按 last_fired/created 最旧 dismissed；dismissed >90d 物理清理（留记录）。
 
@@ -374,7 +384,7 @@ enabledTasks（per-edition 默认+用户覆盖）/ max_daily_wakes=3 / max_daily
 - 启用集加 1/2；承诺抽取源=group-chat 多方记录（输入面门控放行）；投递目标=群会话内 @超级助手 或私聊摘要（可配）；多方承诺核销需双方证据（单方说完成→待对方确认或用户拍板）。
 
 #### 10.10 验收判据（每 phase ego 实机）
-- P1：dream 后 scene frontmatter/commitment/maturity/cues 落库实锤；cue ≤50 直判命中注入实锤；无源 NO_ACTION 实锤（1:1 空承诺不入库）。
+- P1：dream 后 scene frontmatter/commitment/主动感知观察条目/cues 落库实锤；cue ≤50 直判命中注入实锤；无源 NO_ACTION 实锤（1:1 空承诺不入库）。
 - P2：静默 ≥6h 心跳唤醒→proposals 产物→回归简报一页→actions 回写 feedback→冷却生效实锤；预算超限 SLEEP 实锤。
 - P3：摩擦 ≥3 → SOP 提案入晋升链实锤；巡检越界→自愈审批卡→批准才执行实锤；部署 webhook→自动验收报告实锤。
 
@@ -398,7 +408,7 @@ The personal proactive Agent adopts a two-layer decoupled architecture of "gener
 ┌─────────────────────────────────────────────────────────────────────────┐
 │ 2. Memory & trigger base (reuse the three memory layers + prospective-cue │
 │    table + pending-decision queue)                                        │
-│  • insight gating: discrete tags + maturity state machine + source_refs   │
+│  • insight gating: discrete tags + ≥2-source boolean gate + source_refs   │
 │  • wordless matching: write expansion + read expansion (small → Cache     │
 │    direct judgment; large → coarse recall + fine ranking)                 │
 │  • three-track wake: session end (guardian dream) | offline idle planner |│
@@ -424,7 +434,7 @@ The personal proactive Agent adopts a two-layer decoupled architecture of "gener
 Four hard design constraints locked at the architecture floor:
 
 * **Zero-side-effect default state:** default-enabled background tasks are strictly limited to **read-only + sandbox drafts** — research, analysis, drafting, and optimization Diffs only; never modify original files, never send external messages.
-* **Deterministic gating instead of scoring:** drop LLM self-rated floating-point scores; uniformly use "tags + maturity state machine + independent source count" to control whether delivery is allowed.
+* **Deterministic gating instead of scoring:** drop LLM self-rated floating-point scores; uniformly use "discrete tags + a ≥2-independent-source boolean gate" to control whether delivery is allowed.
 * **Read/write bidirectional expansion:** when writing a prospective cue, expand toward future scenarios; when reading on trigger, expand the current context to hypernym semantics — the plainest way to raise intersection hit rate.
 * **Full recording, restrained appearance:** every background action first lands a record (the proposal-queue meta + the existing memory audit chain); non-urgent output never pops up, preferring aggregated delivery when the user returns.
 
@@ -448,26 +458,36 @@ The perception layer carries both **shallow recording** and **background seconda
 Base mapping: dim 1 = main-line nodes + commitment memory (§3); dims 2/3/4 = session records + operation logs + graph edges + pattern-discovery signals; dim 5 = the session activity timeline → user_load; dim 6 capability self-check = the existing tool list / cordis_inspect, the rest = system-patrol / connector plugins; dim 7 = web_search / web_fetch / RSS plugins; dim 8 = group-chat / connector plugins; dim 9 = proposal-queue user_feedback + cooldown / proactive-rights state (settings/meta).
 
 <a id="en-3"></a>
-### 3. Core data base (2 extensions + 1 new + 1 queue)
+### 3. Core data base (1 folder dimension + 1 new small table + 1 queue)
 
-The existing memory base is the three layers of **per-entry md files + SQLite meta authority + the Relate graph**; no separate memory tables are built. The only structural additions are one small cue table and one pending-decision queue:
+The existing memory base is the three layers of **per-entry md files + SQLite meta authority + the Relate graph**; no separate memory tables are built and **no state machine is added**. New dimensions are expressed as **directories** (isomorphic to the existing type folders); the only structural additions are one small cue table and one pending-decision queue:
 
-#### 3.1 Memory & insight (5 semantic types locked; insight forms ride the existing tags; maturity is the only new orthogonal axis)
+#### 3.1 New dimension = the "主动感知" (proactive-perception) folder (9 dimension subfolders recording observations)
 
-The existing memory semantic types are a closed set of 5 (preference/lesson/episodic/fact/sop — locked by design, no new types); the existing orthogonal axes are strength/privacy/origin/status(+superseded_by)/factKind/sopStatus/tags/graph edges. Ordinary facts, cross-thread insights, behavior friction, and memory conflicts all reuse the existing three memory layers (per-entry md + kb_memory_meta + graph nodes):
+Create a `主动感知/` folder under the personal memory directory; 9 dimension subfolders hold the perception observation entries (the existing per-entry md format + meta authority rows, zero schema changes):
 
-* **Insight forms build no new types**: insight | cross_thread | friction | blindspot | conflict land in the **existing `tags_json` column** (zero column expansion), routed orthogonally to the 5 semantic types.
-* **The only new orthogonal axis is `maturity`** (one meta extension column): hypothesis (sprout) → ready (deliverable) → confirmed / dismissed. It is orthogonal to `status`: status governs "whether the row is still alive" (active/superseded/archived); maturity governs "whether the insight is deliverable".
-* `source_refs` reuses the existing sources/evidence anchors (zero column expansion); `related_thread_ids` cross-thread links go through **existing graph edges** (no separate link table).
+```text
+主动感知/
+  01-主线与目标/      02-行为规律与摩擦/   03-跨主题关联/
+  04-认知与盲区/      05-情绪与负荷/       06-工具与环境/
+  07-外部信息流/      08-社会与协作/       09-反馈与信任/
+```
 
-Insight example (tags+maturity routing, not a new type):
+* Observation entries: `type` still takes one of the existing 5 semantic types (mostly fact/episodic) + `tags=[perception, dim-N, insight|cross_thread|friction|blindspot|conflict…]`; **the 5 semantic types stay locked** — dimensions are expressed by folder + tags.
+* **Insight delivery gating = a boolean judgment**: tags contain insight/cross_thread AND `source_refs` carries ≥2 independent session/document anchors AND they point to a concrete engineering consequence → only then may the entry enter a discovery card/briefing; otherwise it is archived as an observation only, never disturbing the user. **No state machine** (no extra comprehension burden on the user).
+* Observation entries **stay out of the user's memory recall pool by default** (read by triggers / the Idle Planner; read on demand when the user asks "what have you observed"), preventing observation noise from polluting daily recall; lifecycle reuses the existing status (active/archived) + resolution markers.
+* `source_refs` reuses the existing sources/evidence anchors; cross-thread links go through **existing graph edges**; main-line/commitment fields land in scene-node frontmatter (§3.2) — the memory table structure is untouched.
+
+Index-integration note (required in P1): the current scan roots are hardcoded to {preference, lesson, fact} + 记忆日志/SOP, and `isPerEntryPath` only recognizes two-segment paths → the three-segment perception path (主动感知/0N-dimension/entry.md) requires four P1 changes: ① add `主动感知/*` to the scan roots; ② extend `isPerEntryPath` to accept three segments; ③ meta populate + FTS sync must cover the perception directory; ④ default recall excludes the perception directory. The graph keeps scene classification (including the has_subscene hierarchy); perception observations are not attached to scenes by default.
+
+Observation entry example:
 
 ```json
 {
   "id": "mem_102",
   "type": "fact",
-  "tags": ["insight", "cross_thread"],
-  "maturity": "hypothesis",
+  "path": "主动感知/03-跨主题关联/mem_102.md",
+  "tags": ["perception", "dim-3", "insight", "cross_thread"],
   "content": "项目 A 的调度网关可直接复用项目 B 已写的队列限流逻辑",
   "source_refs": [
     {"session_id": "s_12", "excerpt": "..."},
@@ -537,7 +557,7 @@ The artifact body = sandbox md + meta rows; the extended `user_feedback` (accept
 Runs silently at every session end, zero disturbance. **The sole memory writer = the guardian**; this track builds no separate pipeline and erects no second memory authority:
 
 1. Update main-line nodes (create/advance main lines, extract new commitments, resolve completed items).
-2. Extract memory (ordinary memory, conflict markers, single-sprout insights set to `hypothesis`; upgraded to `ready` when independent new evidence completes them).
+2. Extract memory and perception observations (ordinary memory, conflict markers; insight observations land in the "主动感知" folder — only ≥2 independent sources qualify for delivery).
 3. If the conversation contains a conditional intent like "from now on / next time XX happens, do YY", do **write expansion** on the spot and land it in `prospective_cues`.
 
 Tracks B/C and the scheduled heartbeat **only read memory**; their artifacts write to the proposal queue (sandbox md + meta, not memory authority) / cue status / settings cooldown — never directly to memory entries. Conflict check / zombie-main-line pruning = an extension of the guardian review queue.
@@ -546,7 +566,7 @@ Tracks B/C and the scheduled heartbeat **only read memory**; their artifacts wri
 
 Wakes when the user is inactive for a long time (e.g. silence ≥6h or the nightly off-peak) and the daily budget is not exhausted (lands in the heartbeat session, schedule `target=new_once`):
 
-1. Read the Top 3 active main lines (cross ≥2 sessions and `allow_proactive_work == true`), insights with `maturity == ready`, and the currently available read-only tools (`has_web_search` / `has_workspace_read`).
+1. Read the Top 3 active main lines (cross ≥2 sessions and `allow_proactive_work == true`), delivery-qualified insight observations (the ≥2-independent-source boolean gate), and the currently available read-only tools (`has_web_search` / `has_workspace_read`).
 2. Autonomously decide the **1–2 high-value read-only tasks** for this silent cycle (network available and a selection gap → online research report; no network but stalled in design → draft A/B design proposals; a recent unfinalized document → red-team review producing an optimization Diff; no high-value item → `SLEEP` directly, never force filler).
 3. Write output to the sandbox staging area (proactive_proposals, pending_return), **never pop up proactively**, waiting for the user's next return to merge-render.
 
@@ -565,7 +585,7 @@ To avoid slowing daily conversation, trigger only at **the first turn of a new s
 
 | Measures category | Atomic task (one independent Prompt each) | Default / plugin | Execution boundary and existing-system wiring |
 | --- | --- | --- | --- |
-| **1. Discovery, notification & alert** | ① Cross-thread insight & pattern reporting<br>② Risk / blind-spot / external-change alert<br>③ Return & rhythm aggregated briefing | ①③ default<br>② on-demand plugin | Push only insights with `maturity == ready` and sources; the briefing is the unified low-priority containment |
+| **1. Discovery, notification & alert** | ① Cross-thread insight & pattern reporting<br>② Risk / blind-spot / external-change alert<br>③ Return & rhythm aggregated briefing | ①③ default<br>② on-demand plugin | Push only insight observations with ≥2 independent sources and a concrete engineering consequence; the briefing is the unified low-priority containment |
 | **2. Low-risk pre-advancement & production** | ④ Main-line proposal pre-research & drafting<br>⑤ Red-team review & optimization Diff of existing proposals<br>⑥ Web search & research report<br>⑦ High-frequency-question knowledge-gap quick sheet<br>⑧ Pre-meeting prep & routine-reply pre-drafting | ④⑤⑥⑦ default<br>⑧ on-demand plugin | **Strictly read-only sandbox**; output goes to staging awaiting decision; ⑥ auto-degrades by `has_web_search` |
 | **3. Consolidation, solidification & relief** | ⑨ Solidify repeated friction into rules/skills<br>⑩ Fragment archiving, calendar sync & commitment resolution<br>⑪ Memory conflict check & zombie-main-line pruning | ⑨⑪ default<br>⑩ on-demand plugin | ⑨ reuses the existing SOP promotion chain; ⑪ reuses the guardian conflict-review queue, extended into a unified proposal queue |
 | **4. State adaptation & rhythm guard** | ⑫ Focus guard & non-urgent delayed delivery<br>⑬ Minimal-start nudge for stalled main lines/commitments<br>⑭ High-load reduced-dimension presentation & irreversible-operation brake | All default | Dynamically adjust `urgency` and presentation granularity via dim-5 load state |
@@ -608,7 +628,7 @@ The backend hardcodes no card template; it emits a standardized semantic payload
 #### 6.2 Five hard guardrails (anti-spam, anti-burn, anti-overreach, anti-hallucination)
 
 1. **Daily hard budget:** configure `max_daily_wakes` (e.g. 3), `max_daily_tokens` (total background budget), `max_daily_deliveries` (cap on non-P0 proactive appearances), landing in the settings namespace `proactive-agent`; track B reads the gate before waking. A single offline period, whether 8 hours or 7 days, produces at most 1 deep pre-research item — never pile up filler.
-2. **Anti-false-insight gating:** `insight` and `cross_thread` records must satisfy "≥2 independent session/document `source_refs`" and "point to a concrete engineering/decision consequence (reusable, conflicting, or same root cause)"; otherwise they stay in `hypothesis` forever.
+2. **Anti-false-insight gating (boolean judgment, no state machine):** `insight` and `cross_thread` observations must satisfy "≥2 independent session/document `source_refs`" and "point to a concrete engineering/decision consequence (reusable, conflicting, or same root cause)" before delivery is allowed; otherwise they are archived as observations only and never proactively disturb the user.
 3. **Implicit feedback decay (dim-9 closed loop):** every user accept / edit / ignore / reject writes back to the proposals meta `user_feedback`; when the same main line or task class is ignored or rejected twice in a row, automatically lengthen the cooldown or set that main line's `allow_proactive_work` to false (landing in settings/meta).
 4. **Tiered write permission (Custom Rules):** read-only analysis passes by default; modifying official files, executing repair commands, or sending external messages must go through human approval or a user-explicitly-opened allowlist.
 5. **Input-surface gating (no fabrication):** any task without a real input source → NO_ACTION; the model must never fabricate input. A 1:1 session without third-party commitment evidence → NO_ACTION (anti-hallucination commitment extraction); meeting/calendar tasks without a connector and without user-explicit meeting info → NO_ACTION (no guessing meetings). Input-source states (three) = connector / group-chat / user-explicit; per-task gates are special cases.
@@ -617,7 +637,7 @@ The backend hardcodes no card template; it emits a standardized semantic payload
 ### 7. Three-phase landing route on the existing base
 
 1. **Phase 1: run the minimal meta-kernel (zero new external dependencies)**
-   * Base extensions and additions: kb_memory_meta `maturity`/`source_refs` extension columns + main-line node frontmatter extension columns (stage/due_at/allow_proactive_work/mention_sessions) + the new `prospective_cues` small table + the `proactive_proposals` queue with user_feedback (no memories/threads/audit tables built).
+   * Base additions: the "主动感知" folder + 9 dimension subfolders in the personal memory directory (observation entries, zero schema changes) + main-line node frontmatter extension fields (stage/due_at/allow_proactive_work/mention_sessions) + the new `prospective_cues` small table + the `proactive_proposals` queue with user_feedback (no memories/threads/audit tables built, no state machine added).
    * Extend the guardian dream pipeline: main-line updates, commitment extraction, sprout-insight marking, prospective-cue write expansion.
    * Wire up the "small list + Prompt Cache" prospective-cue matching and the dsh genui unified payload output; input-surface gating goes live.
 2. **Phase 2: launch offline silent pre-advancement and the return briefing**
@@ -677,9 +697,9 @@ The backend hardcodes no card template; it emits a standardized semantic payload
 | Dim | Data source (existing) | Capture timing | Computation / mining | Landing |
 | --- | --- | --- | --- | --- |
 | 1 Goals & main lines | Session transcripts + existing memory-graph scene nodes | Track A dream (session end) | Guardian LLM extracts main lines / commitments / stage; mention_sessions = accumulated scene member-session count | Scene-node frontmatter (stage/due_at/allow_proactive_work) + type=commitment memory |
-| 2 Behavior patterns & friction | Tool-call traces / operation logs (session events) | Track A dream + daily 21:30 scan | Same-operation-signature clustering count ≥3 → friction signal; routine window = activity-timestamp distribution | meta tags=friction + count columns |
-| 3 Cross-topic links | Graph edges + recent scene members | Weekly Sunday 20:30 (A2) | Co-occurrence statistics coarse recall + guardian LLM judges "reusable / same root cause / premise conflict" | insight/cross_thread memory (maturity=hypothesis; ready only with ≥2 independent sources) |
-| 4 Cognition & blind spots | memory_search empty returns / repeated same-question records + conflict markers | Track A dream | Repeated-question counting + old memory contradicting new conclusions marked | blindspot/conflict tags + guardian review queue |
+| 2 Behavior patterns & friction | Tool-call traces / operation logs (session events) | Track A dream + daily 21:30 scan | Same-operation-signature clustering count ≥3 → friction signal; routine window = activity-timestamp distribution | 主动感知/02 observation entries (friction tags + counts) |
+| 3 Cross-topic links | Graph edges + recent scene members | Weekly Sunday 20:30 (A2) | Co-occurrence statistics coarse recall + guardian LLM judges "reusable / same root cause / premise conflict" | 主动感知/03 observation entries (insight tags; delivered only with ≥2 independent sources) |
+| 4 Cognition & blind spots | memory_search empty returns / repeated same-question records + conflict markers | Track A dream | Repeated-question counting + old memory contradicting new conclusions marked | 主动感知/04 observation entries + guardian review queue |
 | 5 Emotion & load | Session activity timeline (last_active / continuous duration / late-night window) | Real-time derivation (computed on read) | Rules: late night + high intensity → busy; silence duration → idle | user_load (payload injection, not persisted) |
 | 6 Workspace & tools | cordis_inspect / tool list; system-patrol probes | Capability self-check on every wake; patrol every 10 min | List diff + threshold comparison | Capability snapshot (settings); breach → task 16 |
 | 7 External info flow | web_search / web_fetch / RSS plugins | Tasks 12/13 scheduled | Interest-profile filtering (memory preferences) | Signal → proposals |
@@ -688,10 +708,10 @@ The backend hardcodes no card template; it emits a standardized semantic payload
 
 #### 9.2 How perception becomes tasks (signal → trigger → execution → delivery)
 
-1. **Write signals**: perception only writes signal landings (meta tags/maturity/counts, scene frontmatter, cues, dangling queue); it **never directly triggers disturbance**.
+1. **Write signals**: perception only writes signal landings (observation entries/tags/counts in the 主动感知 folder, scene frontmatter, cues, dangling queue); it **never directly triggers disturbance**.
 2. **Triggers read signals and select tasks**:
-   - Track A (dream hook): produces hypothesis/ready insights + cue write expansion + main-line/commitment updates;
-   - Track B (heartbeat schedule): the Idle Planner reads "ready insights + main-line × idle window + capability snapshot + budget triple gate" → decides 1–2 tasks → dispatches Workers/subagents per the production prompts in `references/tasks/<item>.md`;
+   - Track A (dream hook): produces insight observations (the 主动感知 folder) + cue write expansion + main-line/commitment updates;
+   - Track B (heartbeat schedule): the Idle Planner reads "qualified insight observations + main-line × idle window + capability snapshot + budget triple gate" → decides 1–2 tasks → dispatches Workers/subagents per the production prompts in `references/tasks/<item>.md`;
    - Track C (session first turn / topic switch / event): cue-matching three states → HIT_INJECT seamless in-session injection.
 3. **Execution boundary**: read-only sandbox; artifacts = six-element proposal md into proactive_proposals (pending_return); every write goes through approval.
 4. **Delivery**: on return, the briefing aggregates proposals → the unified payload is delivered to the super-assistant session → user actions write back feedback → cooldown / proactive-rights adjustment (the loop closes back into dim 9).
@@ -729,8 +749,8 @@ The backend hardcodes no card template; it emits a standardized semantic payload
 - Default DND window 23:00–08:00 (configurable): inside the window high degrades to the L2 briefing, except P0 (safety / irreversible risk); busy (dim 5) degrades the same way.
 - Mute switch: the user's "stop mentioning this category" → that intent_type/main line dismissed + permanent cooldown, landing in settings; the return briefing no longer aggregates that class.
 
-#### 10.3 Maturity and queue lifecycle
-- maturity: hypothesis→ready is decided by the guardian dream (≥2 independent sources + engineering consequence); a delivered ready item accepted → confirmed; dismiss/reject → dismissed; confirmed/dismissed are never delivered again.
+#### 10.3 Observation entries and queue lifecycle
+- Observation entries: the guardian dream writes them into the 主动感知 folder; delivery gating = the ≥2-independent-source boolean judgment; an accepted/dismissed delivery writes back proposals.user_feedback; observation resolution/archiving reuses the existing status.
 - proposals state machine: pending_return → delivered (rendered in the return briefing) → accepted/edited/rejected/ignored (actions write-back); **expiry cleanup**: pending >30d undecided → archived (no longer listed in the briefing, still queryable); delivered with no feedback for 7d → ignored, counted into feedback decay.
 - cues governance: once fires → fired; recurring after firing cools down 7d then active again; active cap 200, overflow dismisses the oldest by last_fired/created; dismissed >90d physically cleaned (record kept).
 
@@ -756,7 +776,6 @@ enabledTasks (per-edition defaults + user override) / max_daily_wakes=3 / max_da
 - The enable set adds 1/2; commitment extraction source = group-chat multi-party records (input-surface gating admits them); delivery target = @super-assistant inside the group session or a private-chat digest (configurable); multi-party commitment resolution requires evidence from both sides (one side claiming completion → await the other side's confirmation or the user's decision).
 
 #### 10.10 Acceptance criteria (live ego verification per phase)
-- P1: after dream, scene frontmatter / commitment / maturity / cues landing in the store proven; cue ≤50 direct-judgment hit-injection proven; source-less NO_ACTION proven (a 1:1 empty commitment never ingested).
+- P1: after dream, scene frontmatter / commitment / 主动感知 observation entries / cues landing in the store proven; cue ≤50 direct-judgment hit-injection proven; source-less NO_ACTION proven (a 1:1 empty commitment never ingested).
 - P2: silence ≥6h heartbeat wake → proposals artifact → one-page return briefing → actions write back feedback → cooldown effective, all proven; over-budget SLEEP proven.
 - P3: friction ≥3 → SOP proposal entering the promotion chain proven; patrol breach → self-healing approval card → execution only after approval proven; deployment webhook → automatic acceptance report proven.
-
