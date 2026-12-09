@@ -7,7 +7,7 @@
  *
  * Sharing one session: the heartbeat schedule is created with a `new_once`
  * target, which reserves a session id at creation. The wiring claims that id
- * (sessionController.createSession) so the resident session exists, then every
+ * (sessionController.create) so the resident session exists, then every
  * schedule — the heartbeat included — targets that one session. This is the
  * guardian-schedule precedent: `new_once` becomes a `session` target after its
  * first delivery anyway, so the context never forks.

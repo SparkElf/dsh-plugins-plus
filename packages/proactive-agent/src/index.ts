@@ -6,7 +6,7 @@
  * - the bundled `proactive-agent` skill (25 task references), whose model
  *   invocability follows the `proactive.enabled` settings key;
  * - the `proactive:` schedule set, reconciled onto one resident session
- *   (new_once reservation claimed through sessionController.createSession);
+ *   (new_once reservation claimed through sessionController.create);
  * - two model-facing tools: `proactive_deliver` (auto-resume-shaped delivery)
  *   and `proactive_ledger` (the gated directory operations);
  * - the `proactiveAgent` service the settings toggle calls: applyEnabled is
