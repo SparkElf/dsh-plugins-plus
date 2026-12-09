@@ -39,7 +39,7 @@ proactive-agent/
 - **proposals frontmatter 6 字段**：`id/task/type/thread_ref/feedback/created_at`（source_refs 进正文）。type ∈ design|diff|skill|fix|misc。
 - **零 status 字段**：待拍板=在类型子目录且 feedback 空；已处理=feedback 有值→移 `archive/`；过期=feedback 空且 created_at>90d→移 `archive/`。每次心跳做 90d 归档清理并重建 `proposals/index.md` 清单。
 - **分类判据=要不要用户决策**：评审整改并入 diff/；nudge 无 md 产物直走载荷+summary；调研建议采纳结论→design/misc 提案，纯信息留 reports/。无 drafts（feedback 空未定稿即中间稿）；summary 取代 runs；无 state 存储；无 outbox（现成会话消息机制即投递队列）；待拍板跟踪=timeline task。
-- **命名** `<date>-<task>-<slug>.md`（date=YYYY-MM-DD）。
+- **命名** `<date>-<task>-<slug>.md`（date=YYYY-MM-DD，宿主本地时区日期；本地凌晨 00:0x 落本地当日文件，旧 UTC 命名文件不迁移）。
 - **summary 按次写入**：收到什么/做了什么/产物链接（按 thread 聚合）/tokens/交付状态；`summary/index.md` frontmatter 记增量游标 `cursor`（上轮处理时间戳）。
 - **不建审计表**：动作记录=summary/+现成 kb_audit/day-doc。
 
