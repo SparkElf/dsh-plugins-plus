@@ -163,14 +163,20 @@ export function apply(ctx: Context, config: Config): void {
   const directory = new ProactiveDirectory(join(usersRoot, config.userId, 'proactive-agent'))
   const cwd = config.cwd.trim() === '' ? process.cwd() : config.cwd
 
-  const schedule = host.get('schedule') as ScheduleFace | undefined
-  const controller = host.get('sessionController') as SessionControllerFace | undefined
-  const agents = host.get('agents') as {
+  // Optional host services start lazily and may be absent at apply time (the
+  // schedule service is one). Resolve them at call time, never capture once:
+  // a captured undefined would silently disable reconciliation and delivery
+  // for the whole process lifetime. Same precedent as the guardian schedule
+  // setup in knowledge-base.
+  const getSchedule = (): ScheduleFace | undefined => host.get('schedule') as ScheduleFace | undefined
+  const getController = (): SessionControllerFace | undefined => host.get('sessionController') as SessionControllerFace | undefined
+  const getAgents = (): {
     get(id: string): { status?: string } | undefined
     withoutInitiator<T>(operation: () => T): T
-  } | undefined
-  const sessions = host.get('sessions') as { flush(session: unknown): Promise<boolean> } | undefined
-  const presets = host.get('agentPresets') as AgentPresetsFace | undefined
+  } | undefined => host.get('agents') as ReturnType<typeof getAgents>
+  const getSessions = (): { flush(session: unknown): Promise<boolean> } | undefined =>
+    host.get('sessions') as ReturnType<typeof getSessions>
+  const getPresets = (): AgentPresetsFace | undefined => host.get('agentPresets') as AgentPresetsFace | undefined
 
   const state = {
     enabled: config.enabled,
@@ -196,10 +202,14 @@ export function apply(ctx: Context, config: Config): void {
 
   /** Claim the reserved heartbeat session id; idempotent and failure-tolerant. */
   const ensureSession = async (sessionId: string): Promise<void> => {
-    if (agents?.get(sessionId) !== undefined) return
-    if (controller === undefined) return
+    if (getAgents()?.get(sessionId) !== undefined) return
+    const controller = getController()
+    if (controller === undefined) {
+      host.logger?.warn(`proactive-agent: sessionController unavailable; heartbeat session ${sessionId} left for its first schedule delivery`)
+      return
+    }
     try {
-      const agentPreset = presets?.composedPreset(ctx)
+      const agentPreset = getPresets()?.composedPreset(ctx)
       await controller.createSession({ sessionId, cwd, ...(agentPreset === undefined ? {} : { agentPreset }), reusable: () => true })
     } catch (error) {
       // A writer-held or busy session is activated by its next schedule delivery.
@@ -209,7 +219,12 @@ export function apply(ctx: Context, config: Config): void {
 
   /** Reconcile the schedule set onto the resident session. */
   const reconcile = async (): Promise<void> => {
-    if (schedule === undefined || state.reconciling) return
+    if (state.reconciling) return
+    const schedule = getSchedule()
+    if (schedule === undefined) {
+      host.logger?.warn('proactive-agent: schedule service unavailable; proactive schedules not reconciled')
+      return
+    }
     state.reconciling = true
     try {
       const result = await reconcileProactiveSchedules({
@@ -257,7 +272,10 @@ export function apply(ctx: Context, config: Config): void {
     if (!changed) return { changed: false, paused: [], resumed: [], skillEnabled: enabled }
     let paused: string[] = []
     let resumed: string[] = []
-    if (schedule !== undefined) {
+    const schedule = getSchedule()
+    if (schedule === undefined) {
+      host.logger?.warn('proactive-agent: schedule service unavailable; toggle cannot pause/resume proactive schedules')
+    } else {
       try {
         const ids = await setProactiveSchedulesActive(schedule, enabled)
         if (enabled) resumed = ids
@@ -305,11 +323,16 @@ export function apply(ctx: Context, config: Config): void {
   }))
 
   // ---- model-facing tools ----
-  const deliveryFace: DeliveryFace | undefined = controller === undefined || sessions === undefined ? undefined : {
-    withoutInitiator: operation => agents?.withoutInitiator(operation) ?? operation(),
-    resolveAgent: sessionId => controller.resolveAgent(sessionId),
-    flush: session => sessions.flush(session),
-    logger: host.logger,
+  const getDeliveryFace = (): DeliveryFace | undefined => {
+    const controller = getController()
+    const sessions = getSessions()
+    if (controller === undefined || sessions === undefined) return undefined
+    return {
+      withoutInitiator: operation => getAgents()?.withoutInitiator(operation) ?? operation(),
+      resolveAgent: sessionId => controller.resolveAgent(sessionId),
+      flush: session => sessions.flush(session),
+      logger: host.logger,
+    }
   }
 
   ctx.tools.register(defineTool({
@@ -331,6 +354,7 @@ export function apply(ctx: Context, config: Config): void {
     },
     async execute(args: { session_id: string; text: string }, exec: { agent?: { id: string } }) {
       if (!state.enabled) throw new Error('proactive-agent is disabled (proactive.enabled=false); delivery refused')
+      const deliveryFace = getDeliveryFace()
       if (deliveryFace === undefined) throw new Error('proactive_deliver requires sessionController and sessions services')
       const senderSessionId = exec.agent?.id ?? state.heartbeatSessionId
       if (senderSessionId === undefined) throw new Error('proactive_deliver has no sender session (heartbeat not reconciled yet)')
@@ -467,6 +491,7 @@ export function apply(ctx: Context, config: Config): void {
     isEnabled: (): boolean => state.enabled,
     heartbeatSessionId: (): string | undefined => state.heartbeatSessionId,
     listScheduleIds: async (): Promise<string[]> => {
+      const schedule = getSchedule()
       if (schedule === undefined) return []
       const items = (await schedule.list({ limit: 500 })).items.filter(item => isProactiveTitle(item.title))
       return items.map(item => item.id)
@@ -516,6 +541,7 @@ export function apply(ctx: Context, config: Config): void {
           now,
         })
         let outcome = 'skipped:no-delivery-face'
+        const deliveryFace = getDeliveryFace()
         if (deliveryFace !== undefined && state.heartbeatSessionId !== undefined) {
           const result = await deliverProactiveMessage(deliveryFace, {
             sessionId,
@@ -557,8 +583,20 @@ export function apply(ctx: Context, config: Config): void {
     const offSettings = host.on('settings/document-updated', onSettingsUpdated as (...args: never[]) => void)
     // Startup: an enabled deployment reconciles the schedule set; a disabled
     // one only pauses whatever a previous run left active. No directory writes
-    // happen while disabled.
-    void (async () => {
+    // happen while disabled. The schedule service starts lazily, so retry
+    // until it is ready (guardian-schedule precedent) instead of giving up
+    // silently on the first miss.
+    const setupSchedules = async (attempt: number): Promise<void> => {
+      if (state.stopping) return
+      const schedule = getSchedule()
+      if (schedule === undefined) {
+        if (attempt < 15) {
+          setTimeout(() => { void setupSchedules(attempt + 1) }, 2000)
+          return
+        }
+        host.logger?.warn('proactive-agent: schedule service unavailable after retries; proactive schedules not reconciled')
+        return
+      }
       if (state.enabled) {
         try {
           await directory.ensureLayout()
@@ -566,12 +604,13 @@ export function apply(ctx: Context, config: Config): void {
           host.logger?.warn('proactive-agent: creating directory layout failed', error)
         }
         await reconcile()
-      } else if (schedule !== undefined) {
+      } else {
         await setProactiveSchedulesActive(schedule, false).catch(error => {
           host.logger?.warn('proactive-agent: startup pause failed', error)
         })
       }
-    })()
+    }
+    void setupSchedules(0)
     return () => {
       state.stopping = true
       offSession()

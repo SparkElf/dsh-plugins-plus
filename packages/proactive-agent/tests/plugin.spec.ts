@@ -28,13 +28,17 @@ interface RegisteredProvider {
   get: () => Promise<Record<string, unknown> & { content: string }>
 }
 
-function makeHost(settingsValue: { enabled: boolean }) {
+function makeHost(settingsValue: { enabled: boolean }, options: { lazyServices?: boolean } = {}) {
   const tasks: FakeTask[] = []
   let nextId = 1
   let nextSession = 1
+  // The real host starts optional services lazily; this variant reproduces the
+  // F1 deployment where schedule/sessionController/sessions are absent at apply.
+  let servicesReady = !options.lazyServices
   const createSession = vi.fn(async () => ({}))
   const followup = vi.fn()
   const flush = vi.fn(async () => true)
+  const warns: Array<{ message: string; error?: unknown }> = []
   const listeners = new Map<string, Array<(...args: unknown[]) => void>>()
   const disposers: Array<() => void> = []
   const tools: RegisteredTool[] = []
@@ -61,15 +65,15 @@ function makeHost(settingsValue: { enabled: boolean }) {
   const ctx = {
     get(name: string): unknown {
       switch (name) {
-        case 'schedule': return schedule
+        case 'schedule': return servicesReady ? schedule : undefined
         case 'sessionController':
-          return {
+          return servicesReady ? {
             createSession,
             resolveAgent: async () => ({ agent: { status: 'idle', followup, session: { id: 'target' } } }),
-          }
+          } : undefined
         case 'agents':
           return { get: () => undefined, withoutInitiator: <T,>(operation: () => T): T => operation() }
-        case 'sessions': return { flush }
+        case 'sessions': return servicesReady ? { flush } : undefined
         case 'settings': return { describe: () => [{ ns: 'proactive', value: { ...settingsValue } }] }
         case 'agentPresets': return { composedPreset: () => 'standard' }
         default: return undefined
@@ -85,7 +89,7 @@ function makeHost(settingsValue: { enabled: boolean }) {
     provide(name: string, value: unknown) { provided.set(name, value) },
     skills: { registerProvider: (create: () => RegisteredProvider) => { providers.push(create()); return () => undefined } },
     tools: { register: (tool: RegisteredTool) => { tools.push(tool); return () => undefined } },
-    logger: { info: () => {}, warn: () => {} },
+    logger: { info: () => {}, warn: (message: unknown, error?: unknown) => { warns.push({ message: String(message), error }) } },
   }
   const fire = (name: string, ...args: unknown[]): void => {
     for (const fn of listeners.get(name) ?? []) fn(...args)
@@ -96,7 +100,8 @@ function makeHost(settingsValue: { enabled: boolean }) {
     if (found === undefined) throw new Error(`tool ${name} not registered`)
     return found
   }
-  return { ctx, tasks, schedule, createSession, followup, flush, fire, dispose, tool, providers, provided, settingsValue }
+  const activateServices = (): void => { servicesReady = true }
+  return { ctx, tasks, schedule, createSession, followup, flush, fire, dispose, tool, providers, provided, settingsValue, warns, activateServices }
 }
 
 type Host = ReturnType<typeof makeHost>
@@ -245,6 +250,85 @@ describe('enable-switch linkage', () => {
     expect(host.tasks[0].status).toBe('paused')
     expect(host.schedule.create).not.toHaveBeenCalled()
     await expect(readFile(join(root, 'local', 'proactive-agent', 'summary', 'index.md'), 'utf8')).rejects.toThrow()
+  })
+})
+
+describe('lazy host services (F1 regression)', () => {
+  it('toggle off→on creates the five proactive schedules when services started after apply', async () => {
+    host = makeHost({ enabled: true }, { lazyServices: true })
+    await mount()
+    expect(host.tasks).toHaveLength(0)
+    await service(host).applyEnabled(false)
+    host.activateServices()
+    const result = await service(host).applyEnabled(true)
+    expect(result.changed).toBe(true)
+    expect(host.tasks).toHaveLength(5)
+    expect(host.tasks.every(task => task.title.startsWith('proactive:'))).toBe(true)
+    expect(host.tasks.every(task => task.status === 'active')).toBe(true)
+    const sessionId = service(host).heartbeatSessionId()
+    expect(sessionId).toMatch(/^session-heartbeat-/)
+    for (const task of host.tasks) expect(task.target).toEqual({ kind: 'session', sessionId })
+    expect(host.createSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId, cwd: '/workspace' }))
+  })
+
+  it('startup retry reconciles once the late schedule service appears, without any toggle', async () => {
+    host = makeHost({ enabled: true }, { lazyServices: true })
+    await mount()
+    expect(host.tasks).toHaveLength(0)
+    setTimeout(() => host.activateServices(), 100)
+    await settle(2400)
+    expect(host.tasks).toHaveLength(5)
+    expect(service(host).heartbeatSessionId()).toMatch(/^session-heartbeat-/)
+  })
+
+  it('a toggle while services are still absent warns instead of failing silently, and still records the toggle', async () => {
+    host = makeHost({ enabled: true }, { lazyServices: true })
+    await mount()
+    await service(host).applyEnabled(false)
+    expect(host.warns.some(entry => entry.message.includes('schedule service unavailable'))).toBe(true)
+    const summaries = await directory.listSummaries()
+    expect(summaries.some(record => record.meta.task === 'toggle')).toBe(true)
+  })
+
+  it('delivery resolves services lazily too: refused before readiness, working after', async () => {
+    host = makeHost({ enabled: true }, { lazyServices: true })
+    await mount()
+    await expect(host.tool('proactive_deliver').execute({ session_id: 'user-1', text: 'x' }, { agent: { id: 'heartbeat' } }))
+      .rejects.toThrow('requires sessionController and sessions services')
+    host.activateServices()
+    await service(host).applyEnabled(false)
+    await service(host).applyEnabled(true)
+    const delivered = await host.tool('proactive_deliver').execute({ session_id: 'user-1', text: 'x' }, { agent: { id: 'heartbeat' } }) as { outcome: string }
+    expect(delivered.outcome).toBe('delivered')
+    expect(host.followup).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failing schedule.create surfaces a warn, never a silent no-op', async () => {
+    host.schedule.create.mockRejectedValue(new Error('schedule store down'))
+    await mount()
+    expect(host.tasks).toHaveLength(0)
+    expect(host.warns.some(entry => entry.message.includes('schedule reconciliation failed'))).toBe(true)
+    await service(host).applyEnabled(false)
+    await service(host).applyEnabled(true)
+    expect(host.warns.filter(entry => entry.message.includes('schedule reconciliation failed')).length).toBeGreaterThanOrEqual(2)
+    const summaries = await directory.listSummaries()
+    expect(summaries.some(record => record.meta.task === 'toggle')).toBe(true)
+  })
+
+  it('guardian and ordinary schedules are never touched by the toggle', async () => {
+    await mount()
+    host.tasks.push(
+      { id: 'sch-guardian', title: '记忆守护 dream', status: 'active', target: { kind: 'session', sessionId: 's-guardian' } },
+      { id: 'sch-user', title: '我的提醒', status: 'active', target: { kind: 'session', sessionId: 's-user' } },
+    )
+    await service(host).applyEnabled(false)
+    expect(host.tasks.filter(task => task.title.startsWith('proactive:')).every(task => task.status === 'paused')).toBe(true)
+    expect(host.tasks.find(task => task.id === 'sch-guardian')?.status).toBe('active')
+    expect(host.tasks.find(task => task.id === 'sch-user')?.status).toBe('active')
+    await service(host).applyEnabled(true)
+    expect(host.tasks.filter(task => task.title.startsWith('proactive:')).every(task => task.status === 'active')).toBe(true)
+    expect(host.tasks.find(task => task.id === 'sch-guardian')?.status).toBe('active')
+    expect(host.tasks.find(task => task.id === 'sch-user')?.status).toBe('active')
   })
 })
 
