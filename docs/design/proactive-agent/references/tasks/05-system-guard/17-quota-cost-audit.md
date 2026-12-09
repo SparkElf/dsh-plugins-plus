@@ -1,6 +1,8 @@
-# 任务 17｜配额、费用与安全审计（五、系统守护与安全兜底）
+# 任务 17｜替我查用量突增、备份新鲜度和密钥暴露，异常就叫我（五、系统守护与安全兜底）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/05-system-guard/17-quota-cost-audit.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §8 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：每晚查用量、备份和密钥暴露面：暴露或备份缺失立刻叫我，普通波动进周报；一切正常就安静，凭据内容绝不出现在任何消息里。
+
+> 内部名：配额、费用与安全审计 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/05-system-guard/17-quota-cost-audit.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §8 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

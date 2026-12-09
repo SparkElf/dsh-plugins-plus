@@ -1,6 +1,8 @@
-# 任务 26｜当前工作区卡点帮扶（八、实时在途与会话内主动）
+# 任务 26｜我反复卡在同一报错时轻轻递一条能直接用的修复建议（八、实时在途与会话内主动）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/08-in-session/26-workspace-block-help.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 三期 / §8 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：看到我反复卡在同一报错时，轻轻递一条能直接套用的修复建议；用不用我自己定，它绝不动我的工作区；我已解决或集成没接就不出现。
+
+> 内部名：当前工作区卡点帮扶 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/08-in-session/26-workspace-block-help.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 三期 / §8 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

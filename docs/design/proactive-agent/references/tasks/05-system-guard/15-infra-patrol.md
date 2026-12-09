@@ -1,6 +1,8 @@
-# 任务 15｜基础设施健康巡检（五、系统守护与安全兜底）
+# 任务 15｜替我盯着服务和磁盘，一切正常时不出声（五、系统守护与安全兜底）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/05-system-guard/15-infra-patrol.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §5 现有复用 / §7 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：每 10 分钟看一眼服务和磁盘：一切正常就完全安静；越界就交给任务 16 找原因、备好修复方案等我批。
+
+> 内部名：基础设施健康巡检 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/05-system-guard/15-infra-patrol.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §5 现有复用 / §7 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

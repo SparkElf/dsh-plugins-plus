@@ -1,6 +1,8 @@
-# 任务 24｜隐性需求补全与盲区预警（八、实时在途与会话内主动）
+# 任务 24｜我下达任务时先替我问清没明说的关键前提（八、实时在途与会话内主动）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/08-in-session/24-implicit-need.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：我布置任务时它先扫一遍我没明说但强相关的前提和历史教训，动手前最多问两条关键的；我说「直接做」或没有遗漏就直接开工。
+
+> 内部名：隐性需求补全与盲区预警 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/08-in-session/24-implicit-need.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

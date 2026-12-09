@@ -1,6 +1,8 @@
-# 任务 1｜承诺抽取（一、承诺与事务闭环）
+# 任务 1｜记下我答应过别人/别人答应我的事（一、承诺与事务闭环）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/01-commitment/01-promise-extract.md` 的 doc-only 草稿镜像（实施轮 M2/M3 移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 输出合同 / §4 门控 / §6.1 / §12 投递）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：聊完天后它悄悄记下这些承诺，平时完全感觉不到它，只有快到期时才会由任务 2 出来说话。
+
+> 内部名：承诺抽取 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/01-commitment/01-promise-extract.md` 的 doc-only 草稿镜像（实施轮 M2/M3 移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 输出合同 / §4 门控 / §6.1 / §12 投递）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

@@ -1,6 +1,8 @@
-# 任务 4｜周期账单与到期审计（一、承诺与事务闭环）
+# 任务 4｜替我盯账单和到期日，自动扣费前先告诉我（一、承诺与事务闭环）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/01-commitment/04-bill-audit.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 三期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：每周翻一遍账单和到期日：快要自动扣费或长期吃灰的订阅列给我看；没发现就一句话也不说。
+
+> 内部名：周期账单与到期审计 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/01-commitment/04-bill-audit.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 三期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

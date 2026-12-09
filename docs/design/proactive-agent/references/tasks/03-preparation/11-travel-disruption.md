@@ -1,6 +1,8 @@
-# 任务 11｜出行与关键节点异动应对（三、事前预备与事件联动）
+# 任务 11｜替我盯航班和天气，出状况时找好替代方案（三、事前预备与事件联动）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/03-preparation/11-travel-disruption.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 三期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：出发前 24 小时内盯航班和天气：延误或坏天气给强提醒并附替代方案；一切正常就安静，行程结束停止轮询。
+
+> 内部名：出行与关键节点异动应对 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/03-preparation/11-travel-disruption.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 三期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

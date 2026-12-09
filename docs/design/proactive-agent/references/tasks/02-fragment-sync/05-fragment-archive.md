@@ -1,6 +1,8 @@
-# 任务 5｜碎片输入自动归档（二、碎片整理与状态同步）
+# 任务 5｜我随手扔的链接和截图它自动归类存好（二、碎片整理与状态同步）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/02-fragment-sync/05-fragment-archive.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：我扔进链接或截图的那一刻它自动归类存好，静悄悄完成只记日志；重复或空内容就跳过。
+
+> 内部名：碎片输入自动归档 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/02-fragment-sync/05-fragment-archive.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

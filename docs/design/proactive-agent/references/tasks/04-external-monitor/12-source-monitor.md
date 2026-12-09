@@ -1,6 +1,8 @@
-# 任务 12｜关注信源降噪速报（四、外部监控与主动探索）
+# 任务 12｜替我过滤关注的信源，只报与我相关的新变化（四、外部监控与主动探索）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/04-external-monitor/12-source-monitor.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：定时抓取我关注的信源，滤掉绝大部分噪音，把相关的几条折进晨间简报；重大异动才单独推；没有新东西就一句话也不说。
+
+> 内部名：关注信源降噪速报 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/04-external-monitor/12-source-monitor.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 
