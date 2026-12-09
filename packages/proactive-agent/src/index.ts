@@ -50,7 +50,16 @@ export * from './planner.ts'
 
 /** Cordis plugin name. */
 export const name = 'proactive-agent'
-export const inject = ['skills']
+/**
+ * Directly-read services must be declared: apply registers the skill provider
+ * through `ctx.skills` and both model-facing tools through `ctx.tools`. Cordis
+ * refuses an undeclared property read ("cannot get property ... without
+ * inject"), which left the entry inactive at boot. Optional services
+ * (schedule/sessionController/agents/sessions/settings/agentPresets/
+ * proactiveCommitments) stay on `ctx.get` lookups and are deliberately not
+ * required here.
+ */
+export const inject = ['skills', 'tools']
 
 /** Deployment-tunable proactive behavior. */
 export interface Config {
