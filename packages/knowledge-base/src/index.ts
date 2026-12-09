@@ -28,6 +28,7 @@ import { appendFile, copyFile, link, mkdir, readFile, readdir, rename, stat, unl
 import { constants as fsConstants, existsSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parse as parseYaml } from 'yaml'
 import type { Context } from '@deepseek-ai/cordis'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-host-webserver'
@@ -3372,6 +3373,11 @@ export const KNOWLEDGE_SKILL_INVOCATION = { modelInvocable: true, userInvocable:
  * wants the fence reference first, because the knowledge skill's own answers are
  * mostly prose and shell commands.
  *
+ * Both `list()` and `get()` carry the SKILL.md frontmatter `metadata` (with the
+ * validated `sections` declaration): the base disclosure coordinator reads
+ * `skills.get(...).metadata.sections` to gate tool groups by reference reads,
+ * and a definition without metadata falls back to whole-skill unlock.
+ *
  * @returns a provider the skill registry can list and read.
  */
 export function knowledgeBaseSkillProvider(): {
@@ -3407,12 +3413,22 @@ export function knowledgeBaseSkillProvider(): {
   ]
   return {
     name: KNOWLEDGE_SKILL_PROVIDER,
-    list: () => Promise.resolve(candidates),
+    list: () => Promise.resolve(candidates.map(entry => {
+      let content: string
+      try {
+        content = readFileSync(entry.path, 'utf8')
+      } catch {
+        // An unreadable skill file keeps its catalog entry; only the metadata is lost.
+        return entry
+      }
+      return { ...entry, ...skillFrontmatterMetadata(content) }
+    })),
     get: (candidate) => {
       const resolved = candidates.find(entry => entry.name === candidate.name)
         ?? candidates.find(entry => entry.path === candidate.path)
         ?? candidates[0]!
-      return Promise.resolve({ ...resolved, content: readFileSync(resolved.path, 'utf8') })
+      const content = readFileSync(resolved.path, 'utf8')
+      return Promise.resolve({ ...resolved, ...skillFrontmatterMetadata(content), content })
     },
   }
 }
@@ -3438,11 +3454,105 @@ export interface SkillCandidateLike {
   readonly resourceBase: { readonly kind: 'directory'; readonly path: string }
   readonly rank: number
   readonly locator: string
+  /** Optional parsed frontmatter metadata; `sections` binds reference reads to tool groups. */
+  readonly metadata?: Readonly<Record<string, unknown>>
 }
 
 /** One loaded skill, shaped like the host's `SkillDefinition`. */
 export interface SkillDefinitionLike extends SkillCandidateLike {
   readonly content: string
+}
+
+/**
+ * One reference-bound tool group from a skill's frontmatter `sections`
+ * declaration, shaped like the host's `SkillSection`. Restated here for the
+ * same reason as {@link SkillCandidateLike}: the skill package is an optional
+ * injection, not a build dependency.
+ */
+interface SkillSectionLike {
+  /** Skill-relative reference path, such as `references/graph.md`. */
+  readonly ref: string
+  /** Tool group names the reference read unlocks. */
+  readonly tools: readonly string[]
+}
+
+/**
+ * Parse the leading `---` YAML frontmatter block of a skill file. Mirrors the
+ * skill-filesystem provider's extraction rules so both authorities accept the
+ * same file shape; an absent or invalid block answers undefined.
+ */
+function parseSkillFrontmatter(raw: string): Record<string, unknown> | undefined {
+  const firstLineEnd = raw.indexOf('\n')
+  if (firstLineEnd < 0) return undefined
+  const firstLine = raw.slice(0, firstLineEnd).replace(/\r$/, '')
+  if (firstLine !== '---') return undefined
+  let lineStart = firstLineEnd + 1
+  while (lineStart <= raw.length) {
+    const nextNewline = raw.indexOf('\n', lineStart)
+    const lineEnd = nextNewline < 0 ? raw.length : nextNewline
+    const line = raw.slice(lineStart, lineEnd).replace(/\r$/, '')
+    if (line === '---') {
+      let parsed: unknown
+      try {
+        parsed = parseYaml(raw.slice(firstLineEnd + 1, lineStart))
+      } catch {
+        return undefined
+      }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+      return parsed as Record<string, unknown>
+    }
+    if (nextNewline < 0) return undefined
+    lineStart = nextNewline + 1
+  }
+  return undefined
+}
+
+/** Whether a sections reference path is skill-relative: no absolute form, no empty/`.`/`..` segments, no NUL. */
+function isSkillSectionRef(ref: string): boolean {
+  if (ref.length === 0 || ref.startsWith('/') || ref.startsWith('\\') || /^[a-zA-Z]:/.test(ref) || ref.includes('\0')) return false
+  return ref.split(/[\\/]/).every(segment => segment.length > 0 && segment !== '.' && segment !== '..')
+}
+
+/**
+ * Validate the frontmatter `sections` declaration: an array of `{ref, tools}`
+ * entries binding skill-relative reference paths to tool group names. Answers
+ * undefined when any entry is malformed, matching the filesystem provider's
+ * all-or-nothing validation.
+ */
+function parseSkillSections(value: unknown): SkillSectionLike[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const sections: SkillSectionLike[] = []
+  for (const entry of value as readonly unknown[]) {
+    if (typeof entry !== 'object' || entry === null) return undefined
+    const { ref, tools } = entry as { ref?: unknown; tools?: unknown }
+    if (typeof ref !== 'string' || !isSkillSectionRef(ref)) return undefined
+    if (!Array.isArray(tools)) return undefined
+    if (!tools.every((tool): tool is string => typeof tool === 'string' && tool.length > 0)) return undefined
+    sections.push({ ref, tools: tools as readonly string[] })
+  }
+  return sections
+}
+
+/**
+ * The author metadata block plus the validated top-level `sections`
+ * declaration, read from a skill file's frontmatter. Invalid or absent
+ * sections leave the skill's tool groups whole-skill: more visible, never less.
+ *
+ * @param content - full SKILL.md text, frontmatter included.
+ * @returns the metadata spread for a catalog entry or loaded definition.
+ */
+export function skillFrontmatterMetadata(content: string): { metadata?: Readonly<Record<string, unknown>> } {
+  const data = parseSkillFrontmatter(content)
+  if (data === undefined) return {}
+  const value = data.metadata
+  const metadata: Record<string, unknown> = typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? { ...value as Record<string, unknown> }
+    : {}
+  if (Object.hasOwn(data, 'sections')) {
+    const sections = parseSkillSections(data.sections)
+    if (sections !== undefined) metadata.sections = sections
+  }
+  return Object.keys(metadata).length > 0 ? { metadata } : {}
 }
 
 /**
