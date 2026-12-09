@@ -116,13 +116,20 @@ export interface ReconcileResult {
   retargeted: string[]
   paused: string[]
   resumed: string[]
+  /** Titles whose create/edit failed this pass; non-empty means the pass is incomplete. */
+  failed: string[]
 }
 
 /** Inputs for {@link reconcileProactiveSchedules}. */
 export interface ReconcileDeps {
   schedule: ScheduleFace
-  /** Claim/create the resident session under the reserved id; idempotent. */
-  ensureSession(sessionId: string): Promise<void>
+  /**
+   * Claim/create the resident session under the reserved id; idempotent.
+   * Resolves to the effective session id — the host may answer a different id
+   * when the reserved one already started a turn — or undefined when the claim
+   * failed and the session-targeted work must wait for a later pass.
+   */
+  ensureSession(sessionId: string): Promise<string | undefined>
   cwd: string
   enabledTasks: readonly string[]
   /** Master switch: false pauses every proactive schedule. */
@@ -142,7 +149,8 @@ export function isProactiveTitle(title: string): boolean {
  */
 export async function reconcileProactiveSchedules(deps: ReconcileDeps): Promise<ReconcileResult> {
   const existing = (await deps.schedule.list({ limit: 500 })).items.filter(item => isProactiveTitle(item.title))
-  const result: ReconcileResult = { heartbeatSessionId: '', created: [], retargeted: [], paused: [], resumed: [] }
+  const result: ReconcileResult = { heartbeatSessionId: '', created: [], retargeted: [], paused: [], resumed: [], failed: [] }
+  const warn = (message: string): void => { deps.logger?.warn?.(message) }
 
   // 1. Heartbeat first: its new_once reservation is the resident session identity.
   const heartbeatSpec = PROACTIVE_SCHEDULES[0]
@@ -158,56 +166,82 @@ export async function reconcileProactiveSchedules(deps: ReconcileDeps): Promise<
     heartbeat = { id: entry.id, title: heartbeatSpec.title, target: entry.target }
     result.created.push(heartbeatSpec.title)
   }
-  const sessionId = heartbeat.target.sessionId
-  if (sessionId === undefined) throw new Error(`proactive-schedules: heartbeat ${heartbeat.id} has no session id`)
+  const reservedId = heartbeat.target.sessionId
+  if (reservedId === undefined) throw new Error(`proactive-schedules: heartbeat ${heartbeat.id} has no session id`)
+  const claimed = await deps.ensureSession(reservedId)
+  if (claimed === undefined) {
+    // The claim failed (controller absent or create refused). Leave the heartbeat
+    // on its reservation — its first delivery creates the session — and defer the
+    // session-targeted work to the next pass instead of arming schedules against
+    // a session that does not exist.
+    result.failed.push(heartbeatSpec.title)
+    warn(`proactive-schedules: resident session ${reservedId} not claimed; heartbeat stays ${heartbeat.target.kind}, task schedules deferred`)
+    return result
+  }
+  const sessionId = claimed
   result.heartbeatSessionId = sessionId
-  await deps.ensureSession(sessionId)
-  if (heartbeat.target.kind !== 'session') {
-    const edited = await deps.schedule.edit({ id: heartbeat.id, action: 'update', patch: { target: { kind: 'session', sessionId } } })
-    if (edited.code !== undefined) throw new Error(`proactive-schedules: heartbeat retarget refused: ${edited.code}`)
-    result.retargeted.push(heartbeatSpec.title)
+  if (heartbeat.target.kind !== 'session' || heartbeat.target.sessionId !== sessionId) {
+    try {
+      const edited = await deps.schedule.edit({ id: heartbeat.id, action: 'update', patch: { target: { kind: 'session', sessionId } } })
+      if (edited.code !== undefined) throw new Error(`retarget refused: ${edited.code}`)
+      result.retargeted.push(heartbeatSpec.title)
+    } catch (error) {
+      result.failed.push(heartbeatSpec.title)
+      warn(`proactive-schedules: heartbeat retarget failed: ${String(error)}`)
+    }
   }
 
   // 2. Task schedules: enabled tasks get a schedule targeting the resident session;
   //    disabled tasks keep an existing schedule paused and never create one.
+  //    One entry's failure is logged and skipped; the rest of the set still reconciles.
   for (const spec of PROACTIVE_SCHEDULES.slice(1)) {
-    const wanted = deps.enabledTasks.includes(spec.task)
-    let entry = existing.find(item => item.title === spec.title)
-    if (entry === undefined) {
-      if (!wanted) continue
-      const created = await deps.schedule.create({
-        title: spec.title,
-        prompt: spec.prompt,
-        timing: { kind: 'rrule', rrule: spec.rrule },
-        target: { kind: 'session', sessionId },
-      })
-      entry = { id: created.id, title: spec.title, target: created.target }
-      result.created.push(spec.title)
-    } else if (entry.target.sessionId !== sessionId || entry.target.kind !== 'session') {
-      const edited = await deps.schedule.edit({ id: entry.id, action: 'update', patch: { target: { kind: 'session', sessionId } } })
-      if (edited.code !== undefined) throw new Error(`proactive-schedules: retarget ${spec.title} refused: ${edited.code}`)
-      result.retargeted.push(spec.title)
-    }
-    const shouldBeActive = wanted && deps.enabled
-    const isActive = entry.status === undefined ? true : entry.status === 'active'
-    if (shouldBeActive !== isActive) {
-      const edited = await deps.schedule.edit({ id: entry.id, action: 'update', patch: { active: shouldBeActive } })
-      if (edited.code !== undefined) throw new Error(`proactive-schedules: active edit ${spec.title} refused: ${edited.code}`)
-      if (shouldBeActive) result.resumed.push(spec.title)
-      else result.paused.push(spec.title)
+    try {
+      const wanted = deps.enabledTasks.includes(spec.task)
+      let entry = existing.find(item => item.title === spec.title)
+      if (entry === undefined) {
+        if (!wanted) continue
+        const created = await deps.schedule.create({
+          title: spec.title,
+          prompt: spec.prompt,
+          timing: { kind: 'rrule', rrule: spec.rrule },
+          target: { kind: 'session', sessionId },
+        })
+        entry = { id: created.id, title: spec.title, target: created.target }
+        result.created.push(spec.title)
+      } else if (entry.target.sessionId !== sessionId || entry.target.kind !== 'session') {
+        const edited = await deps.schedule.edit({ id: entry.id, action: 'update', patch: { target: { kind: 'session', sessionId } } })
+        if (edited.code !== undefined) throw new Error(`retarget ${spec.title} refused: ${edited.code}`)
+        result.retargeted.push(spec.title)
+      }
+      const shouldBeActive = wanted && deps.enabled
+      const isActive = entry.status === undefined ? true : entry.status === 'active'
+      if (shouldBeActive !== isActive) {
+        const edited = await deps.schedule.edit({ id: entry.id, action: 'update', patch: { active: shouldBeActive } })
+        if (edited.code !== undefined) throw new Error(`active edit ${spec.title} refused: ${edited.code}`)
+        if (shouldBeActive) result.resumed.push(spec.title)
+        else result.paused.push(spec.title)
+      }
+    } catch (error) {
+      result.failed.push(spec.title)
+      warn(`proactive-schedules: ${spec.title} reconcile failed: ${String(error)}`)
     }
   }
 
   // 3. Heartbeat active state follows the master switch.
-  const heartbeatActive = heartbeat.status === undefined ? true : heartbeat.status === 'active'
-  if (deps.enabled !== heartbeatActive) {
-    const edited = await deps.schedule.edit({ id: heartbeat.id, action: 'update', patch: { active: deps.enabled } })
-    if (edited.code !== undefined) throw new Error(`proactive-schedules: heartbeat active edit refused: ${edited.code}`)
-    if (deps.enabled) result.resumed.push(heartbeatSpec.title)
-    else result.paused.push(heartbeatSpec.title)
+  try {
+    const heartbeatActive = heartbeat.status === undefined ? true : heartbeat.status === 'active'
+    if (deps.enabled !== heartbeatActive) {
+      const edited = await deps.schedule.edit({ id: heartbeat.id, action: 'update', patch: { active: deps.enabled } })
+      if (edited.code !== undefined) throw new Error(`heartbeat active edit refused: ${edited.code}`)
+      if (deps.enabled) result.resumed.push(heartbeatSpec.title)
+      else result.paused.push(heartbeatSpec.title)
+    }
+  } catch (error) {
+    result.failed.push(heartbeatSpec.title)
+    warn(`proactive-schedules: heartbeat active edit failed: ${String(error)}`)
   }
 
-  deps.logger?.info?.(`proactive-schedules: reconciled (session ${sessionId}; created ${result.created.length}, retargeted ${result.retargeted.length}, paused ${result.paused.length}, resumed ${result.resumed.length})`)
+  deps.logger?.info?.(`proactive-schedules: reconciled (session ${sessionId}; created ${result.created.length}, retargeted ${result.retargeted.length}, paused ${result.paused.length}, resumed ${result.resumed.length}, failed ${result.failed.length})`)
   return result
 }
 

@@ -47,7 +47,7 @@ function fakeSchedule(initial: FakeTask[] = []) {
 function deps(face: ScheduleFace, overrides: Partial<Parameters<typeof reconcileProactiveSchedules>[0]> = {}) {
   return {
     schedule: face,
-    ensureSession: vi.fn(async () => {}),
+    ensureSession: vi.fn(async (sessionId: string) => sessionId),
     cwd: '/workspace',
     enabledTasks: [...DEFAULT_ENABLED_TASKS],
     enabled: true,
@@ -149,6 +149,58 @@ describe('reconcile', () => {
     const result = await reconcileProactiveSchedules(deps(face))
     expect(result.retargeted).toContain('proactive:digest')
     expect(tasks.find(task => task.id === 'sch-d')?.target.sessionId).toBe('session-reserved-1')
+  })
+
+  it('a failed claim defers the set: heartbeat keeps its reservation, nothing targets a missing session', async () => {
+    const { face, tasks } = fakeSchedule()
+    const warns: string[] = []
+    const d = deps(face, {
+      ensureSession: vi.fn(async () => undefined),
+      logger: { warn: message => { warns.push(message) } },
+    })
+    const result = await reconcileProactiveSchedules(d)
+    expect(result.heartbeatSessionId).toBe('')
+    expect(result.failed).toContain('proactive:heartbeat')
+    expect(result.created).toEqual(['proactive:heartbeat'])
+    expect(tasks).toHaveLength(1)
+    expect(tasks[0].target.kind).toBe('new_once')
+    expect(warns.some(message => message.includes('not claimed'))).toBe(true)
+  })
+
+  it('one task create failure never aborts the rest of the set', async () => {
+    const { face, tasks } = fakeSchedule()
+    const warns: string[] = []
+    const create = face.create as ReturnType<typeof vi.fn>
+    create.mockImplementation(async (request: { title: string; target: { kind: string; sessionId?: string } }) => {
+      if (request.title === 'proactive:digest') throw new Error('schedule store down')
+      const id = `sch-${tasks.length + 1}`
+      const target = request.target.kind === 'new_once'
+        ? { kind: 'new_once', sessionId: 'session-reserved-1' }
+        : { kind: 'session', sessionId: request.target.sessionId }
+      tasks.push({ id, title: request.title, prompt: 'p', rrule: 'r', status: 'active', target })
+      return { id, target }
+    })
+    const result = await reconcileProactiveSchedules(deps(face, {
+      logger: { warn: message => { warns.push(message) } },
+    }))
+    expect(result.failed).toEqual(['proactive:digest'])
+    expect(result.created).toEqual(['proactive:heartbeat', 'proactive:friction', 'proactive:idle-planner', 'proactive:A2'])
+    expect(tasks.map(task => task.title)).toEqual([
+      'proactive:heartbeat', 'proactive:friction', 'proactive:idle-planner', 'proactive:A2',
+    ])
+    expect(warns.some(message => message.includes('proactive:digest reconcile failed'))).toBe(true)
+  })
+
+  it('targets the effective id when the claim answers a different session', async () => {
+    const { face, tasks } = fakeSchedule()
+    const result = await reconcileProactiveSchedules(deps(face, {
+      ensureSession: vi.fn(async () => 'session-effective'),
+    }))
+    expect(result.heartbeatSessionId).toBe('session-effective')
+    expect(result.created).toHaveLength(5)
+    for (const task of tasks) {
+      expect(task.target).toEqual({ kind: 'session', sessionId: 'session-effective' })
+    }
   })
 })
 
