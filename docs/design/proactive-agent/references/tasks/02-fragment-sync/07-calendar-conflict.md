@@ -1,6 +1,8 @@
-# 任务 7｜日程冲突与高压排期排查（二、碎片整理与状态同步）
+# 任务 7｜帮我检查日历撞车和连轴转，给出改期建议（二、碎片整理与状态同步）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/02-fragment-sync/07-calendar-conflict.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 三期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：每天傍晚看一遍未来几天日历：撞车或连轴转就给预警卡和改期建议；日历干净就安静。
+
+> 内部名：日程冲突与高压排期排查 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/02-fragment-sync/07-calendar-conflict.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 三期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

@@ -1,6 +1,8 @@
-# 任务 16｜异常根因定位与自愈提案（五、系统守护与安全兜底）
+# 任务 16｜出故障时替我查明原因，备好修复方案等我批准（五、系统守护与安全兜底）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/05-system-guard/16-rootcause-selfheal.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §8 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：巡检发现异常时它查明原因、备好修复命令等我批准；我点了才执行，高危操作只给指引不代跑；已自愈就不出现。
+
+> 内部名：异常根因定位与自愈提案 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/05-system-guard/16-rootcause-selfheal.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §8 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

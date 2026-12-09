@@ -1,6 +1,8 @@
-# 任务 9｜事件驱动自动验收/后置处理（三、事前预备与事件联动）
+# 任务 9｜部署或合并完成后替我跑验收，失败立刻叫我（三、事前预备与事件联动）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/03-preparation/09-event-acceptance.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 三期 / §8 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：部署或合并完成后自动跑登记过的验收检查：通过就悄悄归档，失败立刻叫我并附证据；没登记的事件不理。
+
+> 内部名：事件驱动自动验收/后置处理 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/03-preparation/09-event-acceptance.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 三期 / §8 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

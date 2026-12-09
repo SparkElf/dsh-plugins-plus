@@ -1,6 +1,8 @@
-# 任务 3｜等待回复/悬空项追踪（一、承诺与事务闭环）
+# 任务 3｜我发出去的事几天没回音就替我拟好温和催促（一、承诺与事务闭环）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/01-commitment/03-awaiting-reply.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：每天查我发出去的事：超期没回音就拟一份温和催促稿排队等我批；对方回了或我说忽略，就不再打扰。
+
+> 内部名：等待回复/悬空项追踪 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/01-commitment/03-awaiting-reply.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

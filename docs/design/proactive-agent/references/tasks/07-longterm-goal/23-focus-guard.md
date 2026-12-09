@@ -1,6 +1,8 @@
-# 任务 23｜认知负荷与专注护航（七、长期目标与节奏推进）
+# 任务 23｜我熬夜赶工时别打扰我，事后给我摘要（七、长期目标与节奏推进）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/07-longterm-goal/23-focus-guard.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 免打扰 / §7 二期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：察觉我深夜高强度赶工时自动把非紧急通知静音；冲刺结束后一次性给我摘要；普通时段不出现。
+
+> 内部名：认知负荷与专注护航 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/07-longterm-goal/23-focus-guard.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 免打扰 / §7 二期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

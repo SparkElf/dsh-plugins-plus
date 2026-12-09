@@ -1,6 +1,8 @@
-# 任务 10｜常规来信/消息预起草（三、事前预备与事件联动）
+# 任务 10｜常规来信替我预拟好回复，让我一眼过审就能发（三、事前预备与事件联动）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/03-preparation/10-reply-predraft.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 三期 / §8 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：常规来信到来时按我的口吻预拟好回复等我一眼过审；我点发送才发；垃圾信或已回复的不出现。
+
+> 内部名：常规来信/消息预起草 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/03-preparation/10-reply-predraft.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 三期 / §8 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

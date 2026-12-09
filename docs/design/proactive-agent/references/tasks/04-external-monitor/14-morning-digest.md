@@ -1,6 +1,8 @@
-# 任务 14｜节律聚合简报（晨间）（四、外部监控与主动探索）
+# 任务 14｜每天早上给我一页今天要注意什么（四、外部监控与主动探索）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/04-external-monitor/14-morning-digest.md` 的 doc-only 草稿镜像（实施轮 M2/M3 移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §6.3 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：每天早上 8:30 把今天要注意的事压成一页卡片给我；没什么可说的就不发空简报。
+
+> 内部名：节律聚合简报（晨间） · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/04-external-monitor/14-morning-digest.md` 的 doc-only 草稿镜像（实施轮 M2/M3 移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §6.3 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 
@@ -18,7 +20,7 @@ settings `proactive-agent.enabledTasks`：**enabled**（MVP 四件之一）。
 
 ```text
 [角色与任务] 你负责执行「节律聚合简报（晨间）」（主动助手任务 14，L2 收口所有低优打扰）。
-[输入上下文] 触发源：schedule 每日 08:30（Asia/Shanghai）；可用数据：proactive_digest 未交付项（夜间巡检异常、摩擦提案、冲突复核计数、L3 降级项）、承诺账本（今日到期/已逾期/昨夜静默核销计数）。MVP 简报仅内部源；「今日日程、信源精选」依赖日历/RSS，属外部集成批，本版不含。
+[输入上下文] 触发源：schedule 每日 08:30（Asia/Shanghai）；可用数据：proactive_digest 未交付项（夜间巡检异常、L3 降级项）、记忆守护现成队列的提案/复核计数（摩擦提案、冲突复核计数；只读聚合，本技能不重复建）、承诺账本（今日到期/已逾期/昨夜静默核销计数）。MVP 简报仅内部源；「今日日程、信源精选」依赖日历/RSS，属外部集成批，本版不含。
 [静默门控（最关键）] 满足以下任一条件时，直接输出 NO_ACTION 并结束，绝不打扰用户：
   - 聚合项为零且无逾期承诺（不发空简报）；
   - 全部事项与昨日简报已交付内容相同且无新变化（dedupe_key 命中已交付项）。

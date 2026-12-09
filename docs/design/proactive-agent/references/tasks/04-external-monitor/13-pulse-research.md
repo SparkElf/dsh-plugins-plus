@@ -1,6 +1,8 @@
-# 任务 13｜主题延展调研（Pulse 型）（四、外部监控与主动探索）
+# 任务 13｜趁我睡觉深挖与我最近忙的事相关的新发现（四、外部监控与主动探索）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/04-external-monitor/13-pulse-research.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：深夜替我深挖一两个与我最近忙的事相关的新发现，次晨简报里给我看；没发现或断网就安静。
+
+> 内部名：主题延展调研（Pulse 型） · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/04-external-monitor/13-pulse-research.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

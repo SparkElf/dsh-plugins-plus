@@ -1,6 +1,8 @@
-# 任务 22｜长期目标盘点与排期助推（七、长期目标与节奏推进）
+# 任务 22｜我的长期目标停滞时温和推我一把，帮我把时间留出来（七、长期目标与节奏推进）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/07-longterm-goal/22-goal-nudge.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：每周盘点我的长期目标：停滞的温和助推并提议留出一小时专注块；进展正常或我说本周跳过，就不打扰。
+
+> 内部名：长期目标盘点与排期助推 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/07-longterm-goal/22-goal-nudge.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

@@ -1,6 +1,8 @@
-# 任务 6｜多源日程静默同步（二、碎片整理与状态同步）
+# 任务 6｜邮件聊天里约好的时间它帮我同步进日历（二、碎片整理与状态同步）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/02-fragment-sync/06-calendar-sync.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 三期 / §8 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：邮件或聊天里出现明确时间约定时，它给我一张变更确认卡，我点确认才动日历；模糊提及或集成没接就安静。
+
+> 内部名：多源日程静默同步 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/02-fragment-sync/06-calendar-sync.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 三期 / §8 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 

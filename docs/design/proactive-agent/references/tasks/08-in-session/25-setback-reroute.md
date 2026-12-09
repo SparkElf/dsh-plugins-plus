@@ -1,6 +1,8 @@
-# 任务 25｜执行受挫自适应绕路（八、实时在途与会话内主动）
+# 任务 25｜路走不通时替我试低风险绕路，或带着备选来问我（八、实时在途与会话内主动）
 
-> 执行产物（中文权威）。proactive-agent 技能 `references/tasks/08-in-session/25-setback-reroute.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §8 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
+**人话说明**：工具报错时它先试低风险绕路，不行就带着备选方案来问我；高危路径绝不替我试；尝试一次为限，不连环碰运气。
+
+> 内部名：执行受挫自适应绕路 · 执行产物（中文权威）。proactive-agent 技能 `references/tasks/08-in-session/25-setback-reroute.md` 的 doc-only 草稿镜像（实施轮移入技能目录）。设计合同：[proactive-agent.md](../../../../proactive-agent.md)（§2 / §4 / §7 二期 / §8 / §12）。汇总索引：[proactive-agent-task-prompts.md](../../../../proactive-agent-task-prompts.md)。
 
 ## 启用开关（默认）
 
