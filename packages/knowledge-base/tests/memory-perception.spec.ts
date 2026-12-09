@@ -411,3 +411,154 @@ describe('cue 扩写与观察聚类排除', () => {
     expect(all.map(entry => entry.id)).toContain(ids.dim2)
   })
 })
+
+// ---------------------------------------------------------------------------
+// F2 回归：写入→索引触发链（生产同构 3s 新鲜窗）
+// ---------------------------------------------------------------------------
+
+/**
+ * 生产同构宿主：搜索侧 syncKnowledgeIndex(false) 带 3s 新鲜窗（并发 sync 刚完成
+ * 时跳过扫描），写入侧 indexAfterWrite 强制绕窗（与 index.ts 的 memoryRecordHost
+ * 同链）。时钟可注入、由测试显式推进，排除真实计时抖动。
+ */
+function windowedHosts(fixture: Fixture, options: { proactive?: boolean } = {}) {
+  const clock = { now: 1_000_000 }
+  let lastStats: unknown
+  let lastSyncAt = 0
+  const syncKnowledgeIndex = async (force = false): Promise<void> => {
+    if (!force && lastStats !== undefined && clock.now - lastSyncAt < 3_000) return
+    await syncIndex({ actualRoot: fixture.actualRoot, indexPath: fixture.indexPath })
+    lastStats = {}
+    lastSyncAt = clock.now
+  }
+  const prefix = relative(fixture.actualRoot, fixture.memoryRoot).split(sep).join('/')
+  const search: MemoryToolHost = {
+    resolveCaller: async () => viewer,
+    usersRoot: fixture.usersRoot,
+    personalMemoryRoot: () => fixture.memoryRoot,
+    loadGraphs: async () => [],
+    canManage: async () => false,
+    isMemoryEnabled: async () => true,
+    isProactiveEnabled: async () => options.proactive ?? true,
+    memoryMeta: () => fixture.meta,
+    searchPersonalMemory: async (_memoryRoot: string, query: string, filters?: { includeGlobs?: string[]; excludeGlobs?: string[] }) => {
+      await syncKnowledgeIndex(false)
+      const result = await searchMemoryIndex({
+        indexPath: fixture.indexPath,
+        query,
+        ownerId: 'u1',
+        topK: 200,
+        ...(filters?.includeGlobs === undefined || filters.includeGlobs.length === 0 ? {} : { includeGlobs: filters.includeGlobs.map(glob => `${prefix}/${glob}`) }),
+        ...(filters?.excludeGlobs === undefined || filters.excludeGlobs.length === 0 ? {} : { excludeGlobs: filters.excludeGlobs.map(glob => `${prefix}/${glob}`) }),
+      })
+      return result.hits.map(hit => hit.entryId)
+    },
+  }
+  const writer = new MemoryGraphWriter({ scopeRoot: join(fixture.actualRoot, 'personal', 'u1') })
+  const record = (withIndexSeam: boolean): MemoryRecordToolHost => ({
+    resolveCaller: async () => ({ userId: 'u1' }),
+    isGuardianSession: async sessionId => sessionId === 'guardian-1',
+    storeFor: async () => fixture.store,
+    graphWriterFor: () => writer,
+    skillsRootFor: async () => join(fixture.root, 'skills'),
+    isProactiveEnabled: async () => options.proactive ?? true,
+    ...(withIndexSeam ? { indexAfterWrite: () => syncKnowledgeIndex(true) } : {}),
+  })
+  return { clock, search, record, primeWindow: () => syncKnowledgeIndex(true) }
+}
+
+const personalIds = (result: MemoryContextToolResult): string[] =>
+  result.context.entries.filter(entry => entry.mode === 'personal').map(entry => entry.sourceId)
+
+describe('F2 回归：增量写入→索引触发链（生产同构 3s 新鲜窗）', () => {
+  it('并发 sync 预置新鲜窗后，tool 增量写感知：窗内 dims/include_globs/默认 query/browse 立即命中', async () => {
+    const fixture = await makeFixture()
+    const hosts = windowedHosts(fixture)
+    // 并发搜索刚完成一次 sync：新鲜窗生效，搜索侧非强制 sync 将被跳过。
+    await hosts.primeWindow()
+    hosts.clock.now += 500
+    const dim1 = await tool('memory_record', hosts.record(true)).execute({
+      type: 'fact', factKind: 'clarification', key: '调度网关-dim1', statement: '调度网关主线观察：目标与主线维度', privacy: 'normal', dim: 1,
+    }, { agent: { id: 'guardian-1' } })
+    const dim3 = await tool('memory_record', hosts.record(true)).execute({
+      type: 'fact', factKind: 'clarification', key: '调度网关-dim3', statement: '调度网关跨主题观察：队列限流可复用', privacy: 'normal', dim: 3,
+    }, { agent: { id: 'guardian-1' } })
+    expect(dim1.ok).toBe(true)
+    expect(dim3.ok).toBe(true)
+    // 全程仍在新鲜窗内（<3s）：无写后强制触发时这里就是验收现场的 personal:0。
+    const dims = await searchTool(hosts.search).execute({ query: '调度网关', dims: [1, 3], format: 'json' }, {})
+    expect(personalIds(dims).sort()).toEqual([dim1.id as string, dim3.id as string].sort())
+    const globs = await searchTool(hosts.search).execute({ query: '调度网关', include_globs: ['主动感知/*'], format: 'json' }, {})
+    expect(personalIds(globs).sort()).toEqual([dim1.id as string, dim3.id as string].sort())
+    const plain = await searchTool(hosts.search).execute({ query: '调度网关', format: 'json' }, {})
+    expect(personalIds(plain)).toEqual(expect.arrayContaining([dim1.id as string, dim3.id as string]))
+    const browse = await searchTool(hosts.search).execute({ format: 'json' }, {})
+    expect(personalIds(browse)).toEqual(expect.arrayContaining([dim1.id as string, dim3.id as string]))
+  })
+
+  it('对照：无 indexAfterWrite seam 时窗内搜索 personal:0；窗过期后搜索侧 sync 兜底命中', async () => {
+    const fixture = await makeFixture()
+    const hosts = windowedHosts(fixture)
+    await hosts.primeWindow()
+    const written = await tool('memory_record', hosts.record(false)).execute({
+      type: 'fact', factKind: 'clarification', key: '调度网关-dim1', statement: '调度网关主线观察：目标与主线维度', privacy: 'normal', dim: 1,
+    }, { agent: { id: 'guardian-1' } })
+    expect(written.ok).toBe(true)
+    // F2 机制钉死：写入成功但索引未触发，新鲜窗内的搜索用旧快照回答。
+    const dims = await searchTool(hosts.search).execute({ query: '调度网关', dims: [1], format: 'json' }, {})
+    expect(personalIds(dims)).toHaveLength(0)
+    // 窗过期后搜索侧 sync 兜底：扫描路径本身覆盖感知根（0.6.71 四改有效）。
+    hosts.clock.now += 3_001
+    const later = await searchTool(hosts.search).execute({ query: '调度网关', dims: [1], format: 'json' }, {})
+    expect(personalIds(later)).toEqual([written.id as string])
+  })
+
+  it('普通类型增量写入同链立即命中（窗内 query+browse）', async () => {
+    const fixture = await makeFixture()
+    const hosts = windowedHosts(fixture)
+    await hosts.primeWindow()
+    const written = await tool('memory_record', hosts.record(true)).execute({
+      type: 'fact', factKind: 'clarification', key: '调度网关-normal', statement: '调度网关限流阈值是普通事实', privacy: 'normal',
+    }, { agent: { id: 'guardian-1' } })
+    expect(written.ok).toBe(true)
+    const query = await searchTool(hosts.search).execute({ query: '调度网关', format: 'json' }, {})
+    expect(personalIds(query)).toEqual([written.id as string])
+    const browse = await searchTool(hosts.search).execute({ format: 'json' }, {})
+    expect(personalIds(browse)).toContain(written.id as string)
+  })
+
+  it('off：感知退出 query/dims/browse，普通记忆不受影响（窗内宿主）', async () => {
+    const fixture = await makeFixture()
+    const on = windowedHosts(fixture, { proactive: true })
+    await on.primeWindow()
+    const dim1 = await tool('memory_record', on.record(true)).execute({
+      type: 'fact', factKind: 'clarification', key: '调度网关-dim1', statement: '调度网关主线观察：目标与主线维度', privacy: 'normal', dim: 1,
+    }, { agent: { id: 'guardian-1' } })
+    const normal = await tool('memory_record', on.record(true)).execute({
+      type: 'fact', factKind: 'clarification', key: '调度网关-normal', statement: '调度网关限流阈值是普通事实', privacy: 'normal',
+    }, { agent: { id: 'guardian-1' } })
+    const off = windowedHosts(fixture, { proactive: false })
+    const queryOff = await searchTool(off.search).execute({ query: '调度网关', format: 'json' }, {})
+    expect(personalIds(queryOff)).toEqual([normal.id as string])
+    const dimsOff = await searchTool(off.search).execute({ query: '调度网关', dims: [1], format: 'json' }, {})
+    expect(personalIds(dimsOff)).toHaveLength(0)
+    const browseOff = await searchTool(off.search).execute({ format: 'json' }, {})
+    expect(personalIds(browseOff)).toContain(normal.id as string)
+    expect(personalIds(browseOff)).not.toContain(dim1.id as string)
+  })
+
+  it('索引触发失败不吞写入结果（best-effort）；无 seam 的旧宿主写入照常', async () => {
+    const fixture = await makeFixture()
+    const host = recordHost(fixture)
+    host.indexAfterWrite = async () => { throw new Error('index down') }
+    const written = await tool('memory_record', host).execute({
+      type: 'fact', factKind: 'clarification', key: '观察', statement: '感知观察', privacy: 'normal', dim: 2,
+    }, { agent: { id: 'guardian-1' } })
+    expect(written.ok).toBe(true)
+    // 旧宿主（无 seam）：写入不受影响，索引由后续搜索兜底。
+    const legacy = await tool('memory_record', recordHost(fixture)).execute({
+      type: 'fact', factKind: 'clarification', key: '旧宿主', statement: '无 seam 写入照常', privacy: 'normal', dim: 3,
+    }, { agent: { id: 'guardian-1' } })
+    expect(legacy.ok).toBe(true)
+  })
+})

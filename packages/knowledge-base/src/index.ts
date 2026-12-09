@@ -8404,6 +8404,20 @@ export function apply(ctx: Context, deploymentConfig: Config): void {
     skillsRootFor: async () => memorySkillsRoot,
     isEnabled: async userId => memorySettings.isEnabled(userId),
     isProactiveEnabled: () => proactiveEnabled(),
+    // 写后增量索引（F2）：与知识文件写路径 indexAfterWrite 同款强制链——绕过
+    // 3s 新鲜窗，否则刚写入的记忆 entry（含 主动感知/* 观察）会被紧接着的搜索
+    // 用旧快照回答。有界等待：大库扫描超过等待时长时 pass 仍在后台跑完，写入
+    // 结果不被索引阻塞；失败只告警，下一次搜索的 sync 遍兜底。
+    indexAfterWrite: async () => {
+      const pass = syncKnowledgeIndex(true).catch(error => {
+        host.logger?.warn?.('knowledge-base: memory post-write index pass failed: '
+          + (error instanceof Error ? error.message : String(error)))
+      })
+      await Promise.race([
+        pass,
+        new Promise<void>(resolve => { setTimeout(() => { resolve() }, INDEX_AFTER_WRITE_WAIT_MS) }),
+      ])
+    },
     governanceIndexPath: knowledgeIndexPath(),
     usersRoot: memoryUsersRoot,
     // AGENTS.md curation is a personal-deployment channel; team scopes keep

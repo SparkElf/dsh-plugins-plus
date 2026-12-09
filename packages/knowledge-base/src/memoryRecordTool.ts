@@ -54,6 +54,14 @@ export interface MemoryRecordToolHost {
    * 停止写入（普通记忆/守护 dream 不受影响）；缺省按 true。
    */
   isProactiveEnabled?(userId: string): Promise<boolean> | boolean
+  /**
+   * 写入成功后的增量索引触发（与知识文件写路径 indexAfterWrite 同链）。
+   * meta 权威行已由 store seam 落库，但 FTS chunk 只在 syncIndex 扫描时生成；
+   * 写后不触发，召回只能等下一次搜索的非强制 sync，而 3s 新鲜窗可能跳过它
+   * （F2：感知种子已落盘，memory_search 却 personal:0）。best-effort：索引
+   * 失败不影响写入结果，Host 侧负责告警日志。
+   */
+  indexAfterWrite?: () => Promise<void>
   /** 治理权威索引库路径；memory_migrate 顺带把治理计数从 JSON 迁到 SQLite。 */
   governanceIndexPath?: string
   /** `<usersRoot>`，治理 JSON 兼容回退根（memory_migrate 读取旧计数）。 */
@@ -248,6 +256,16 @@ function threadFieldsFromArgs(args: Record<string, unknown>): SceneThreadFields 
 
 /** Build the two guardian write tools. */
 export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinition[] {
+  // 写后索引触发（F2）：meta upsert 已由 store seam 完成，这里补 FTS chunk 生成
+  // + meta doc_id/chunk_id 回填的触发链。best-effort——索引失败不得吞掉已成功
+  // 的写入；下一次搜索的 sync 遍仍会兜底补上。
+  const reindexAfterWrite = async (): Promise<void> => {
+    try {
+      await host.indexAfterWrite?.()
+    } catch {
+      // The write is already durable; a later search sync pass catches up.
+    }
+  }
   return [
     defineTool({
       name: 'memory_record',
@@ -323,12 +341,14 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
             const input = { ...base, ...systemMetadata(base, exec) } as MemoryEntryInput
             const written = await store.writePerceptionEntry(input, dim)
             await writer.registerPath(written.path)
+            await reindexAfterWrite()
             return asJson({ ok: true, ...written })
           }
           if (type === 'sop' && args.action === 'delete') {
             const slug = String(args.slug ?? '')
             const deleted = await store.deleteSop(slug)
             if (deleted) await writer.syncAll()
+            await reindexAfterWrite()
             return asJson({ ok: true, type, action: 'delete', slug, deleted })
           }
           if (type === 'sop' && args.action === 'update') {
@@ -348,6 +368,7 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
             }
             const updated = await store.updateSop(slug, patch)
             await writer.registerPath(updated.path)
+            await reindexAfterWrite()
             return asJson({ ok: true, type, action: 'update', id: updated.sop.id, slug, version: updated.sop.version, path: updated.path })
           }
           const base = inputFromArgs(args)
@@ -355,21 +376,25 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
           if (input.type === 'preference') {
             const written = await store.upsertPreference(input)
             await writer.registerPath(written.path)
+            await reindexAfterWrite()
             return asJson({ ok: true, ...written })
           }
           if (input.type === 'lesson') {
             const written = await store.upsertLesson(input)
             await writer.registerPath(written.path)
+            await reindexAfterWrite()
             return asJson({ ok: true, ...written })
           }
           if (input.type === 'episodic') {
             const written = await store.appendLog(input)
             await writer.registerPath(written.path)
+            await reindexAfterWrite()
             return asJson({ ok: true, ...written })
           }
           if (input.type === 'fact') {
             const written = await store.upsertFact(input)
             await writer.registerPath(written.path)
+            await reindexAfterWrite()
             return asJson({
               ok: true,
               ...written,
@@ -380,6 +405,7 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
           }
           const written = await store.writeSop(input)
           await writer.registerPath(written.path)
+          await reindexAfterWrite()
           return asJson({ ok: true, id: written.sop.id, slug: written.sop.slug, version: written.sop.version, path: written.path })
         } catch (error) {
           throw asKnowledgeToolError(error)
