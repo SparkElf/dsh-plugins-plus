@@ -1,6 +1,6 @@
 {
   "name": "@sparkelf/dsh-knowledge-base",
-  "version": "0.6.76",
+  "version": "0.6.77",
   "icon": "./icon.svg",
   "description": "DataOps-backed knowledge base for DeepSeek Harness: a left-sidebar destination, Settings configuration, and index tooling over a mounted NAS view.",
   "type": "module",
@@ -79,7 +79,8 @@
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.18.2",
     "@relate/relate": "1.5.0",
-    "lucide-react": "^1.87.0"
+    "lucide-react": "^1.87.0",
+    "yaml": "^2.9.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.4 || ~4.2.0-alpha",
