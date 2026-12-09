@@ -6,7 +6,7 @@
  * - the bundled `proactive-agent` skill (25 task references), whose model
  *   invocability follows the `proactive.enabled` settings key;
  * - the `proactive:` schedule set, reconciled onto one resident session
- *   (new_once reservation claimed through sessionController.createSession);
+ *   (new_once reservation claimed through sessionController.create);
  * - two model-facing tools: `proactive_deliver` (auto-resume-shaped delivery)
  *   and `proactive_ledger` (the gated directory operations);
  * - the `proactiveAgent` service the settings toggle calls: applyEnabled is
@@ -100,14 +100,20 @@ interface SettingsFace {
   describe(options?: { redactSecrets?: boolean }): Array<{ ns: string; value: unknown }>
 }
 
-/** The session-controller face used to claim the reserved heartbeat session. */
+/**
+ * The session-controller face used to claim the reserved heartbeat session.
+ * Mirrors the host's real `sessionController.create` surface: the reserved id
+ * is a request field, and the answer names the effective session (which may
+ * differ when the reserved one already started a turn). The inner
+ * `agents.createSession` shape (with a `reusable` callback) is NOT this
+ * service's surface; calling it here threw and silently skipped the claim.
+ */
 interface SessionControllerFace {
-  createSession(request: {
-    sessionId: string
-    cwd: string
+  create(request: {
+    sessionId?: string
+    cwd?: string
     agentPreset?: string
-    reusable: (sessionId: string) => boolean
-  }): Promise<unknown>
+  }): Promise<{ sessionId: string; agentPreset?: string }>
   resolveAgent(sessionId: string): Promise<{ agent?: DeliveryAgentRef; error?: unknown }>
 }
 
@@ -200,30 +206,51 @@ export function apply(ctx: Context, config: Config): void {
   }
   state.enabled = readSettingsEnabled()
 
-  /** Claim the reserved heartbeat session id; idempotent and failure-tolerant. */
-  const ensureSession = async (sessionId: string): Promise<void> => {
-    if (getAgents()?.get(sessionId) !== undefined) return
+  // The cordis logger buffers in-process and the web host registers no disk
+  // exporter, so plugin warns never reach runtime.log through it alone. The
+  // console sink is the channel the supervisor captures into runtime.log
+  // (llm-deepseek host precedent); failures are written to both.
+  const log = {
+    info: (message: string): void => {
+      host.logger?.info(message)
+      console.info('[proactive-agent]', message)
+    },
+    warn: (message: string, error?: unknown): void => {
+      host.logger?.warn(message, error)
+      if (error === undefined) console.warn('[proactive-agent]', message)
+      else console.warn('[proactive-agent]', message, error)
+    },
+  }
+
+  /**
+   * Claim the reserved heartbeat session id through the host's real create
+   * surface; idempotent. Returns the effective session id, or undefined when
+   * the claim failed (the caller defers session-targeted work to a later pass).
+   */
+  const ensureSession = async (sessionId: string): Promise<string | undefined> => {
+    if (getAgents()?.get(sessionId) !== undefined) return sessionId
     const controller = getController()
     if (controller === undefined) {
-      host.logger?.warn(`proactive-agent: sessionController unavailable; heartbeat session ${sessionId} left for its first schedule delivery`)
-      return
+      log.warn(`sessionController unavailable; heartbeat session ${sessionId} left for its first schedule delivery`)
+      return undefined
     }
     try {
       const agentPreset = getPresets()?.composedPreset(ctx)
-      await controller.createSession({ sessionId, cwd, ...(agentPreset === undefined ? {} : { agentPreset }), reusable: () => true })
+      const created = await controller.create({ sessionId, cwd, ...(agentPreset === undefined ? {} : { agentPreset }) })
+      return typeof created.sessionId === 'string' && created.sessionId !== '' ? created.sessionId : sessionId
     } catch (error) {
-      // A writer-held or busy session is activated by its next schedule delivery.
-      host.logger?.warn(`proactive-agent: claiming heartbeat session ${sessionId} failed`, error)
+      log.warn(`claiming heartbeat session ${sessionId} failed`, error)
+      return undefined
     }
   }
 
-  /** Reconcile the schedule set onto the resident session. */
-  const reconcile = async (): Promise<void> => {
-    if (state.reconciling) return
+  /** Reconcile the schedule set onto the resident session; true when the pass completed. */
+  const reconcile = async (): Promise<boolean> => {
+    if (state.reconciling) return false
     const schedule = getSchedule()
     if (schedule === undefined) {
-      host.logger?.warn('proactive-agent: schedule service unavailable; proactive schedules not reconciled')
-      return
+      log.warn('schedule service unavailable; proactive schedules not reconciled')
+      return false
     }
     state.reconciling = true
     try {
@@ -233,13 +260,28 @@ export function apply(ctx: Context, config: Config): void {
         cwd,
         enabledTasks: config.enabledTasks,
         enabled: state.enabled,
-        logger: host.logger,
+        logger: log,
       })
-      state.heartbeatSessionId = result.heartbeatSessionId
+      state.heartbeatSessionId = result.heartbeatSessionId === '' ? undefined : result.heartbeatSessionId
+      return result.heartbeatSessionId !== '' && result.failed.length === 0
     } catch (error) {
-      host.logger?.warn('proactive-agent: schedule reconciliation failed', error)
+      log.warn('schedule reconciliation failed', error)
+      return false
     } finally {
       state.reconciling = false
+    }
+  }
+
+  /**
+   * One reconcile pass plus bounded retries: boot-time services can lag the
+   * schedule service, and a transient store failure must not leave the set
+   * incomplete until the next toggle or restart.
+   */
+  const reconcileRetrying = async (attempt: number): Promise<void> => {
+    if (state.stopping) return
+    const complete = await reconcile()
+    if (!complete && attempt < 15) {
+      setTimeout(() => { void reconcileRetrying(attempt + 1) }, 2000)
     }
   }
 
@@ -261,7 +303,7 @@ export function apply(ctx: Context, config: Config): void {
         outcome: 'toggle',
       })
     } catch (error) {
-      host.logger?.warn('proactive-agent: writing toggle summary failed', error)
+      log.warn('writing toggle summary failed', error)
     }
   }
 
@@ -274,26 +316,26 @@ export function apply(ctx: Context, config: Config): void {
     let resumed: string[] = []
     const schedule = getSchedule()
     if (schedule === undefined) {
-      host.logger?.warn('proactive-agent: schedule service unavailable; toggle cannot pause/resume proactive schedules')
+      log.warn('schedule service unavailable; toggle cannot pause/resume proactive schedules')
     } else {
       try {
         const ids = await setProactiveSchedulesActive(schedule, enabled)
         if (enabled) resumed = ids
         else paused = ids
       } catch (error) {
-        host.logger?.warn('proactive-agent: schedule pause/resume failed', error)
+        log.warn('schedule pause/resume failed', error)
       }
     }
     if (enabled) {
       try {
         await directory.ensureLayout()
-        await reconcile()
+        await reconcileRetrying(0)
       } catch (error) {
-        host.logger?.warn('proactive-agent: re-enable reconcile failed', error)
+        log.warn('re-enable reconcile failed', error)
       }
     }
     await writeToggleSummary(enabled, paused, resumed)
-    host.logger?.info(`proactive-agent: enabled=${String(enabled)} (paused ${paused.length}, resumed ${resumed.length})`)
+    log.info(`enabled=${String(enabled)} (paused ${paused.length}, resumed ${resumed.length})`)
     return { changed: true, paused, resumed, skillEnabled: enabled }
   }
 
@@ -331,7 +373,7 @@ export function apply(ctx: Context, config: Config): void {
       withoutInitiator: operation => getAgents()?.withoutInitiator(operation) ?? operation(),
       resolveAgent: sessionId => controller.resolveAgent(sessionId),
       flush: session => sessions.flush(session),
-      logger: host.logger,
+      logger: log,
     }
   }
 
@@ -566,7 +608,7 @@ export function apply(ctx: Context, config: Config): void {
           now,
         })
       } catch (error) {
-        host.logger?.warn('proactive-agent: return briefing failed', error)
+        log.warn('return briefing failed', error)
       }
     })()
   }
@@ -574,7 +616,7 @@ export function apply(ctx: Context, config: Config): void {
   const onSettingsUpdated = (ns: string): void => {
     if (ns !== 'proactive') return
     void applyEnabled(readSettingsEnabled()).catch(error => {
-      host.logger?.warn('proactive-agent: applying settings change failed', error)
+      log.warn('applying settings change failed', error)
     })
   }
 
@@ -594,19 +636,19 @@ export function apply(ctx: Context, config: Config): void {
           setTimeout(() => { void setupSchedules(attempt + 1) }, 2000)
           return
         }
-        host.logger?.warn('proactive-agent: schedule service unavailable after retries; proactive schedules not reconciled')
+        log.warn('schedule service unavailable after retries; proactive schedules not reconciled')
         return
       }
       if (state.enabled) {
         try {
           await directory.ensureLayout()
         } catch (error) {
-          host.logger?.warn('proactive-agent: creating directory layout failed', error)
+          log.warn('creating directory layout failed', error)
         }
-        await reconcile()
+        await reconcileRetrying(0)
       } else {
         await setProactiveSchedulesActive(schedule, false).catch(error => {
-          host.logger?.warn('proactive-agent: startup pause failed', error)
+          log.warn('startup pause failed', error)
         })
       }
     }

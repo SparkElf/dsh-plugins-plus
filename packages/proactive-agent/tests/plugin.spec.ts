@@ -28,14 +28,20 @@ interface RegisteredProvider {
   get: () => Promise<Record<string, unknown> & { content: string }>
 }
 
-function makeHost(settingsValue: { enabled: boolean }, options: { lazyServices?: boolean } = {}) {
+function makeHost(settingsValue: { enabled: boolean }, options: { lazyServices?: boolean; lazyController?: boolean } = {}) {
   const tasks: FakeTask[] = []
   let nextId = 1
   let nextSession = 1
   // The real host starts optional services lazily; this variant reproduces the
   // F1 deployment where schedule/sessionController/sessions are absent at apply.
   let servicesReady = !options.lazyServices
-  const createSession = vi.fn(async () => ({}))
+  // sessionController can lag the schedule service even after it appears.
+  let controllerReady = !options.lazyController
+  // The real host surface is sessionController.create (SessionCreateRequest):
+  // the reserved id is a request field and the answer names the effective id.
+  const sessionCreate = vi.fn(async (request: { sessionId?: string; cwd?: string; agentPreset?: string }) => ({
+    sessionId: request.sessionId ?? 'session-created',
+  }))
   const followup = vi.fn()
   const flush = vi.fn(async () => true)
   const warns: Array<{ message: string; error?: unknown }> = []
@@ -67,8 +73,8 @@ function makeHost(settingsValue: { enabled: boolean }, options: { lazyServices?:
       switch (name) {
         case 'schedule': return servicesReady ? schedule : undefined
         case 'sessionController':
-          return servicesReady ? {
-            createSession,
+          return servicesReady && controllerReady ? {
+            create: sessionCreate,
             resolveAgent: async () => ({ agent: { status: 'idle', followup, session: { id: 'target' } } }),
           } : undefined
         case 'agents':
@@ -101,7 +107,8 @@ function makeHost(settingsValue: { enabled: boolean }, options: { lazyServices?:
     return found
   }
   const activateServices = (): void => { servicesReady = true }
-  return { ctx, tasks, schedule, createSession, followup, flush, fire, dispose, tool, providers, provided, settingsValue, warns, activateServices }
+  const activateController = (): void => { controllerReady = true }
+  return { ctx, tasks, schedule, sessionCreate, followup, flush, fire, dispose, tool, providers, provided, settingsValue, warns, activateServices, activateController }
 }
 
 type Host = ReturnType<typeof makeHost>
@@ -147,7 +154,7 @@ describe('startup reconciliation', () => {
     expect(host.tasks).toHaveLength(5)
     const sessionId = service(host).heartbeatSessionId()
     expect(sessionId).toMatch(/^session-heartbeat-/)
-    expect(host.createSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId, cwd: '/workspace' }))
+    expect(host.sessionCreate).toHaveBeenCalledWith(expect.objectContaining({ sessionId, cwd: '/workspace' }))
     for (const task of host.tasks) expect(task.target).toEqual({ kind: 'session', sessionId })
     expect(await service(host).listScheduleIds()).toHaveLength(5)
   })
@@ -268,7 +275,7 @@ describe('lazy host services (F1 regression)', () => {
     const sessionId = service(host).heartbeatSessionId()
     expect(sessionId).toMatch(/^session-heartbeat-/)
     for (const task of host.tasks) expect(task.target).toEqual({ kind: 'session', sessionId })
-    expect(host.createSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId, cwd: '/workspace' }))
+    expect(host.sessionCreate).toHaveBeenCalledWith(expect.objectContaining({ sessionId, cwd: '/workspace' }))
   })
 
   it('startup retry reconciles once the late schedule service appears, without any toggle', async () => {
@@ -329,6 +336,56 @@ describe('lazy host services (F1 regression)', () => {
     expect(host.tasks.filter(task => task.title.startsWith('proactive:')).every(task => task.status === 'active')).toBe(true)
     expect(host.tasks.find(task => task.id === 'sch-guardian')?.status).toBe('active')
     expect(host.tasks.find(task => task.id === 'sch-user')?.status).toBe('active')
+  })
+
+  it('a failed session claim warns on both sinks, keeps the reservation, and the retry builds all five', async () => {
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      host.sessionCreate.mockRejectedValue(new Error('session store refused'))
+      await mount()
+      // Heartbeat exists on its new_once reservation; nothing targets a missing session.
+      expect(host.tasks).toHaveLength(1)
+      expect(host.tasks[0].target.kind).toBe('new_once')
+      expect(service(host).heartbeatSessionId()).toBeUndefined()
+      expect(host.warns.some(entry => entry.message.includes('claiming heartbeat session'))).toBe(true)
+      // The console sink carries the same warn into runtime.log.
+      expect(consoleWarn.mock.calls.some(call => String(call[0]).includes('[proactive-agent]') && String(call[1]).includes('claiming heartbeat session'))).toBe(true)
+      host.sessionCreate.mockImplementation(async request => ({ sessionId: request.sessionId ?? 'session-created' }))
+      await settle(2400)
+      expect(host.tasks).toHaveLength(5)
+      const sessionId = service(host).heartbeatSessionId()
+      expect(sessionId).toMatch(/^session-heartbeat-/)
+      for (const task of host.tasks) expect(task.target).toEqual({ kind: 'session', sessionId })
+    } finally {
+      consoleWarn.mockRestore()
+    }
+  })
+
+  it('startup reconciles in stages when sessionController lags the schedule service', async () => {
+    host = makeHost({ enabled: true }, { lazyController: true })
+    await mount()
+    expect(host.tasks).toHaveLength(1)
+    expect(host.tasks[0].target.kind).toBe('new_once')
+    expect(host.warns.some(entry => entry.message.includes('sessionController unavailable'))).toBe(true)
+    host.activateController()
+    await settle(2400)
+    expect(host.tasks).toHaveLength(5)
+    const sessionId = service(host).heartbeatSessionId()
+    for (const task of host.tasks) expect(task.target).toEqual({ kind: 'session', sessionId })
+  })
+
+  it('one failing task create leaves the other four built and names the failure', async () => {
+    const create = host.schedule.create as ReturnType<typeof vi.fn>
+    const original = create.getMockImplementation()!
+    create.mockImplementation(async (request: { title: string }) => {
+      if (request.title === 'proactive:digest') throw new Error('schedule store down')
+      return original(request)
+    })
+    await mount()
+    expect(host.tasks.map(task => task.title)).toEqual([
+      'proactive:heartbeat', 'proactive:friction', 'proactive:idle-planner', 'proactive:A2',
+    ])
+    expect(host.warns.some(entry => entry.message.includes('proactive:digest reconcile failed'))).toBe(true)
   })
 })
 

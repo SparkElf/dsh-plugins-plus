@@ -1269,6 +1269,71 @@ describe('two-stage query recall: scene summaries + snippets', () => {
     expect(rendered).toContain('[PERSONAL snippet]')
   })
 
+  it('query recall ranks exact personal hits above fuzzy scenes and non-matching subscriptions', async () => {
+    const f = await sceneFixture()
+    const dept = await makeFixture()
+    roots.push(dept.root)
+    // No scene cue contains the whole probe token, but its trigrams hit the
+    // 'caliber' cue: every scene match is a fuzzy fallback, the entry is exact.
+    const probe = 'ZZcaliberZZ'
+    const written = await f.store.upsertFact({
+      type: 'fact', factKind: 'decision', key: 'probe', statement: `${probe} exact entry`, privacy: 'normal',
+    })
+    // Two advisory subscriptions that never match the probe; the department
+    // fixture's canonical node/edges are rule-tier and would lead regardless.
+    await writeDocument(dept.root, '附则/补充说明.md',
+      'id: node-x\ntitle: 补充说明\nauthority: advisory\norigin: ai\nreviewStatus: reviewed',
+      '补充正文：与查询无关。')
+    await writeDocument(dept.root, '附则/另一说明.md',
+      'id: node-y\ntitle: 另一说明\nauthority: advisory\norigin: ai\nreviewStatus: reviewed',
+      '另一正文：同样无关。')
+    const extraGraph: LoadedGraph = {
+      manifest: manifest({ id: 'g2', name: '附则图谱' }),
+      root: dept.root,
+      nodes: [
+        node('node-x', '附则/补充说明.md', { title: '补充说明' }),
+        node('node-y', '附则/另一说明.md', { title: '另一说明' }),
+      ],
+      edges: [],
+      issues: [],
+    }
+    const input = {
+      viewer: viewer(),
+      usersRoot: dept.usersRoot,
+      userId: 'u1',
+      graphs: [dept.graph, f.graph, extraGraph],
+      bindings: [
+        binding({ graphId: 'g2', sourceId: 'node-x', mode: 'subscribe' }),
+        binding({ graphId: 'g2', sourceId: 'node-y', mode: 'subscribe' }),
+        binding({ sourceType: 'node', sourceId: 'node-c', mode: 'subscribe' }),
+      ],
+      personalMemoryRoot: f.memoryRoot,
+    }
+    const result = await resolveMemoryContext({
+      ...input,
+      query: probe,
+      searchPersonalMemory: async () => [written.id],
+    })
+    const order = result.entries.map(entry => entry.sourceId)
+    // The redline still leads; the exact personal answer comes next.
+    expect(order[0]).toBe('node-c')
+    expect(order[1]).toBe(written.id)
+    expect(result.entries[1]).toMatchObject({ mode: 'personal', snippet: true })
+    // The fuzzy scene hit follows the answer, marked partial.
+    const sceneIndex = order.indexOf(f.sceneId)
+    expect(sceneIndex).toBeGreaterThan(1)
+    expect(result.entries[sceneIndex]).toMatchObject({ mode: 'scene', queryPartialHit: true })
+    // Subscriptions the query never hit sink below every hit.
+    expect(order.indexOf('node-x')).toBeGreaterThan(sceneIndex)
+    expect(order.indexOf('node-y')).toBeGreaterThan(sceneIndex)
+
+    // Browse mode keeps the plain tier order: subscriptions above personal entries.
+    const browse = await resolveMemoryContext(input)
+    const browseOrder = browse.entries.map(entry => entry.sourceId)
+    expect(browseOrder.indexOf('node-x')).toBeLessThan(browseOrder.indexOf(written.id))
+    expect(browse.entries.some(entry => entry.mode === 'scene')).toBe(false)
+  })
+
   it('browse mode (no query) keeps full bodies and adds no scene summaries', async () => {
     const f = await sceneFixture()
     const result = await f.resolve()
