@@ -84,9 +84,17 @@ export function slugify(text: string): string {
   return slug === '' ? 'item' : slug
 }
 
-/** UTC calendar date used by every `<date>-<task>-<slug>` name. */
+/**
+ * Host-local calendar date used by every `<date>-<task>-<slug>` name (same
+ * host-timezone precedent as `inQuietHours`). A run at local 00:0x belongs to
+ * the local day, so auditing by local date finds its file; the previous UTC
+ * naming filed early-morning runs under the previous day. Existing UTC-named
+ * files are never renamed.
+ */
 export function dateOf(now: Date): string {
-  return now.toISOString().slice(0, 10)
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  return `${now.getFullYear()}-${month}-${day}`
 }
 
 /** Serialize one scalar frontmatter value as a quoted YAML string. */

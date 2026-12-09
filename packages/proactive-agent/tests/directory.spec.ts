@@ -5,11 +5,20 @@
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import {
   DEFAULT_ARCHIVE_DAYS, PROPOSAL_TYPES, ProactiveDirectory, dateOf,
   parseFrontmatter, renderFrontmatter, slugify,
 } from '../src/directory.ts'
+
+// Local-date naming is timezone-sensitive: pin the host TZ so the UTC-boundary
+// assertions hold on any CI host, then restore the caller's value.
+const originalTz = process.env.TZ
+beforeAll(() => { process.env.TZ = 'Asia/Shanghai' })
+afterAll(() => {
+  if (originalTz === undefined) delete process.env.TZ
+  else process.env.TZ = originalTz
+})
 
 let root: string
 let directory: ProactiveDirectory
@@ -168,6 +177,13 @@ describe('summary and cursor', () => {
     const records = await directory.listSummaries()
     expect(records.map(record => record.meta.outcome)).toEqual(['failed', 'failed', 'ok'])
   })
+
+  it('names a local 00:0x summary for the local day while UTC is still the previous day', async () => {
+    const relPath = await directory.writeSummary({ task: 'heartbeat', received: 'r', did: 'd', delivery: 'n/a', now: new Date('2026-12-09T16:05:00Z') })
+    expect(relPath).toMatch(/^summary\/2026-12-10-heartbeat-\d{6}\.md$/u)
+    const source = await readFile(directory.path(relPath), 'utf8')
+    expect(source).toContain('# summary 2026-12-10 heartbeat')
+  })
 })
 
 describe('reports and inbox', () => {
@@ -191,7 +207,9 @@ describe('helpers', () => {
     expect(slugify('中文')).toBe('item')
   })
 
-  it('dateOf uses the UTC calendar date', () => {
-    expect(dateOf(new Date('2026-12-09T23:30:00Z'))).toBe('2026-12-09')
+  it('dateOf uses the host-local calendar date, not the UTC date', () => {
+    // 16:05Z = 00:05 the next day in Asia/Shanghai; 15:59Z = 23:59 the same day.
+    expect(dateOf(new Date('2026-12-09T16:05:00Z'))).toBe('2026-12-10')
+    expect(dateOf(new Date('2026-12-09T15:59:00Z'))).toBe('2026-12-09')
   })
 })
