@@ -43,6 +43,7 @@ describe('memory_record tool', () => {
     const host = hostFor(root)
     const result = await tool('memory_record', host).execute({
       type: 'preference', topic: '输出风格', value: '结论先行', app: 'report', privacy: 'private',
+      aliases: ['conclusion first', 'output style'],
     }, { agent: { id: 'guardian-1' } })
     expect(result.ok).toBe(true)
     const text = await readFile(join(root, 'personal', 'u1', '个人记忆图谱', 'preference', `${result.id as string}.md`), 'utf8')
@@ -59,6 +60,7 @@ describe('memory_record tool', () => {
     const host = hostFor(root)
     const result = await tool('memory_record', host).execute({
       type: 'preference', topic: '输出风格', value: '结论先行',
+      aliases: ['conclusion first', 'output style'],
       // AI 不再复述溯源；即便误传也被系统注入覆盖。
       sourceSession: 'ai-faked', sourceSeqs: [999], origin: 'explicit', displayTitle: 'AI 标题',
     }, { agent: { id: 'guardian-1', session: { id: 'session-real', seq: 42 } } })
@@ -171,12 +173,12 @@ describe('conflict pending-review + reorg pipeline surfaces', () => {
     const root = await tempRoot()
     const host = hostFor(root)
     const first = await tool('memory_record', host).execute({
-      type: 'fact', factKind: 'decision', key: '发布口径', statement: '以财务为准',
+      type: 'fact', factKind: 'decision', key: '发布口径', statement: '以财务为准', aliases: ['finance baseline'],
     }, { agent: { id: 'guardian-1' } })
     expect(first).toMatchObject({ ok: true, created: true, conflict: false })
     expect(first.conflictReview).toBeUndefined()
     const second = await tool('memory_record', host).execute({
-      type: 'fact', factKind: 'decision', key: '发布口径', statement: '以产品为准',
+      type: 'fact', factKind: 'decision', key: '发布口径', statement: '以产品为准', aliases: ['product baseline'],
     }, { agent: { id: 'guardian-1' } })
     expect(second).toMatchObject({ ok: true, conflict: true, superseded: first.id })
     expect(String(second.conflictReview)).toContain('【冲突待复核】')

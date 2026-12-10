@@ -131,6 +131,10 @@ export function memoryEntrySummary(entry: AnyMemoryEntry): string {
  * 索引把每条 entry 作为一个原子 chunk 写入 FTS，chunk.content 用这段文本，
  * 使 memory_search 的 BM25 召回与 kb_search 命中同一套正文。它是派生投影，
  * 不是第二份事实源：正文事实源仍是 entry 文件。
+ *
+ * 检索面比展示正文宽：fact/preference/lesson 的 aliases（中英别名）与
+ * Sources 证据段的人读引文（entry.evidence 剥 raw 指针）都进这段文本——
+ * 跨语言召回与「词只在证据里」的查询靠它们命中；展示正文不受影响。
  */
 export function memoryEntrySearchText(entry: AnyMemoryEntry): string {
   entry = normalizedEntry(entry)
@@ -138,6 +142,8 @@ export function memoryEntrySearchText(entry: AnyMemoryEntry): string {
   switch (entry.type) {
     case 'preference':
       parts.push(entry.topic, entry.value)
+      // 中英别名进检索正文（lesson 同款机制）：单语偏好的另一语问法靠它命中。
+      if (entry.aliases !== undefined) parts.push(entry.aliases.join(' '))
       break
     case 'lesson':
       parts.push(entry.errorSignature, entry.context, entry.solution)
@@ -153,6 +159,8 @@ export function memoryEntrySearchText(entry: AnyMemoryEntry): string {
     case 'fact':
       parts.push(entry.key, entry.statement)
       if (entry.scope !== undefined) parts.push(entry.scope)
+      // 中英别名进检索正文（lesson 同款机制）：单语事实的另一语问法靠它命中。
+      if (entry.aliases !== undefined) parts.push(entry.aliases.join(' '))
       break
     case 'sop':
       parts.push(entry.title, entry.trigger, entry.steps.join('\n'))
@@ -164,6 +172,13 @@ export function memoryEntrySearchText(entry: AnyMemoryEntry): string {
   if (entry.app !== undefined) parts.push(entry.app)
   if (entry.scenario !== undefined) parts.push(entry.scenario)
   if (typeof entry.body === 'string' && entry.body.trim() !== '') parts.push(entry.body.trim())
+  // Sources 证据段入检索：来源快照标题 + 人读引文（剥 raw session-id/seq 前缀，
+  // 纯指针剥完为空则跳过）。评测发现「汇报风格」只在证据引文里，正文查不到。
+  if (entry.sourceLabel !== undefined && entry.sourceLabel.trim() !== '') parts.push(entry.sourceLabel.trim())
+  for (const item of entry.evidence ?? []) {
+    const quote = humanizeMemoryEvidence(item)
+    if (quote !== '') parts.push(quote)
+  }
   return parts.filter(part => part.trim() !== '').join('\n')
 }
 

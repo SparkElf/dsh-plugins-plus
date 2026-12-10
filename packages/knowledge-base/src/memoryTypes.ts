@@ -126,6 +126,8 @@ export interface Preference extends MemoryEntry {
   /** Merge key inside one app: one current value per topic. */
   topic: string
   value: string
+  /** Bilingual aliases / synonym trigger words; index-only, never rendered into the body. */
+  aliases?: string[]
 }
 
 /** A real failure or correction with its context, fix and applicability (formerly `pitfall`). */
@@ -159,6 +161,8 @@ export interface Fact extends MemoryEntry {
   statement: string
   /** Free grouping label such as `驾驶舱` or `权限`. */
   scope?: string
+  /** Bilingual aliases / synonym trigger words; index-only, never rendered into the body. */
+  aliases?: string[]
 }
 
 /** A reusable how-to draft; promoted into a skill and then deleted.
@@ -208,7 +212,7 @@ export interface MemoryMetadataInput {
   body?: string
 }
 
-export interface PreferenceInput extends MemoryMetadataInput { type: 'preference'; topic: string; value: string }
+export interface PreferenceInput extends MemoryMetadataInput { type: 'preference'; topic: string; value: string; aliases?: string[] }
 export interface LessonInput extends MemoryMetadataInput {
   type: 'lesson'; errorSignature: string; context: string; solution: string; appliesTo?: string[]; aliases?: string[]
 }
@@ -216,7 +220,7 @@ export interface EpisodicInput extends MemoryMetadataInput {
   type: 'episodic'; summary: string; request?: string; outcome?: string; sopUsed?: string[]; promotedTo?: string[]
 }
 export interface FactInput extends MemoryMetadataInput {
-  type: 'fact'; factKind: FactKind; key: string; statement: string; scope?: string
+  type: 'fact'; factKind: FactKind; key: string; statement: string; scope?: string; aliases?: string[]
 }
 export interface SopInput extends Omit<MemoryMetadataInput, 'status'> {
   type: 'sop'
@@ -386,6 +390,7 @@ export function validateMemoryEntry(value: unknown): MemoryValidationIssue[] {
     case 'preference':
       requireString('topic')
       requireString('value')
+      optionalStringArray('aliases')
       break
     case 'lesson':
       requireString('errorSignature')
@@ -412,6 +417,7 @@ export function validateMemoryEntry(value: unknown): MemoryValidationIssue[] {
       if (value.scope !== undefined && typeof value.scope !== 'string') {
         issues.push(issue('invalid-value', '"scope" must be a string', 'scope'))
       }
+      optionalStringArray('aliases')
       break
     case 'sop':
       if (!isSafeMemorySlug(value.slug)) {
@@ -538,6 +544,7 @@ function entryToRecord(input: AnyMemoryEntry): YamlRecord {
     case 'preference':
       record.topic = entry.topic
       record.value = entry.value
+      record.aliases = entry.aliases
       break
     case 'lesson':
       record.errorSignature = entry.errorSignature
@@ -558,6 +565,7 @@ function entryToRecord(input: AnyMemoryEntry): YamlRecord {
       record.key = entry.key
       record.statement = entry.statement
       record.scope = entry.scope
+      record.aliases = entry.aliases
       break
     case 'sop':
       record.slug = entry.slug
@@ -617,7 +625,13 @@ function entryFromRecord(record: Record<string, unknown>, body: string): { entry
   let candidate: Record<string, unknown>
   switch (type) {
     case 'preference':
-      candidate = { ...common, type, topic: readString(record, 'topic'), value: readString(record, 'value') }
+      candidate = {
+        ...common,
+        type,
+        topic: readString(record, 'topic'),
+        value: readString(record, 'value'),
+        ...(readStringArray(record, 'aliases') === undefined ? {} : { aliases: readStringArray(record, 'aliases') }),
+      }
       break
     case 'lesson':
       candidate = {
@@ -649,6 +663,7 @@ function entryFromRecord(record: Record<string, unknown>, body: string): { entry
         key: readString(record, 'key'),
         statement: readString(record, 'statement'),
         ...(readString(record, 'scope') === undefined ? {} : { scope: readString(record, 'scope') }),
+        ...(readStringArray(record, 'aliases') === undefined ? {} : { aliases: readStringArray(record, 'aliases') }),
       }
       break
     case 'sop':

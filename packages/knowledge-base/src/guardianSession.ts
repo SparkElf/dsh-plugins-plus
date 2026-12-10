@@ -203,9 +203,39 @@ export function renderGuardianMessage(message: GuardianMessage): string {
   if (message.sessionId !== undefined && message.sessionId !== '') lines.push(`sourceSession: ${message.sessionId}`)
   if (message.compactionId !== undefined && message.compactionId !== '') lines.push(`compactionId: ${message.compactionId}`)
   if (message.note !== undefined && message.note.trim() !== '') lines.push(`note: ${message.note.trim()}`)
+  if (message.reason === 'dream' && dreamHasExplicitScope(message.note)) {
+    lines.push(DREAM_EXPLICIT_SCOPE_DIRECTIVE)
+  }
   lines.push(`请按 ${GUARDIAN_SKILL_NAME} 技能处理这条消息。`)
   return lines.join('\n')
 }
+
+/** 点名会话 id token（session-<uuid> / session-lme-* 等 haystack 前缀都算）。 */
+const DREAM_NAMED_SESSION = /\bsession-[0-9a-z][0-9a-z_-]*/iu
+/** 显式枚举工具名（note 里的 list_session / list_sessions / session_search 指令）。 */
+const DREAM_ENUMERATION_TOOL = /list[_-]?sessions?|session[_-]?search/iu
+/** 全量范围词：与枚举工具名同时出现才算显式全量枚举指令。 */
+const DREAM_FULL_SCOPE = /全部|所有|全量|分页|枚举|逐个|全覆盖|每一|\ball\b|\bevery\b|\beach\b|paginat/iu
+
+/**
+ * dream note 是否含显式范围指令（评测发现 1 的覆盖修）。
+ *
+ * 两种形态：① 点名 session ids（一个即算）；② 枚举工具名 + 全量范围词
+ * （如「list_session 分页枚举全部会话」）。命中时守护必须绕过「今天真正
+ * 活跃」启发式按指令范围全量处理；无指令的默认 dream 不受影响。
+ */
+export function dreamHasExplicitScope(note: string | undefined): boolean {
+  if (note === undefined || note.trim() === '') return false
+  if (DREAM_NAMED_SESSION.test(note)) return true
+  return DREAM_ENUMERATION_TOOL.test(note) && DREAM_FULL_SCOPE.test(note)
+}
+
+/** 显式范围指令命中时随 dream 投递下发的范围判定（优先于技能里的活跃启发式）。 */
+export const DREAM_EXPLICIT_SCOPE_DIRECTIVE = [
+  '范围指令（显式枚举）：本条 dream 的 note 含显式全量枚举/点名会话指令，绕过「今天真正活跃」启发式，按指令范围处理。',
+  '按指令范围全量处理：list_session 分页枚举全部会话（翻完所有页，不止最近一页），或逐个读完点名会话；',
+  '历史日期/看似不活跃的会话不得跳过；收尾以指令范围全覆盖为准，并在审计报告已处理数/应处理总数。',
+].join('\n')
 
 /**
  * Durable guardian state under `<memoryUsersRoot>/<userId>/guardian.json`.

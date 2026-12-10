@@ -1254,8 +1254,11 @@ export function ensureChunkColumns(db: DatabaseSync): void {
   }
 }
 
-/** 记忆 entry 原子切块的布局版本；变更时强制重索引记忆文档（不影响知识文档/摘要）。 */
-export const MEMORY_LAYOUT_VERSION = 'entry-atomic-v2-lesson'
+/**
+ * 记忆 entry 原子切块的布局版本；变更时强制重索引记忆文档（不影响知识文档/摘要）。
+ * v3：检索投影扩面——fact/preference aliases + Sources 证据引文/来源快照入 chunk。
+ */
+export const MEMORY_LAYOUT_VERSION = 'entry-atomic-v3-sources-aliases'
 
 /** 三类去重聚合文件 → 记忆类型；per-entry 目录用类型名。 */
 const MEMORY_AGGREGATE_TYPE: Record<string, 'preference' | 'lesson' | 'fact'> = {
@@ -1290,7 +1293,8 @@ function memoryMergeKey(entry: AnyMemoryEntry): string | null {
 
 /** 解析记忆文档里的 entry，并带上每条 entry 起始行（marker 所在行）。 */
 function memoryEntriesWithLines(text: string): Array<{ entry: AnyMemoryEntry; line: number }> {
-  // per-entry 文件附带的 ## Sources 段是人类可读投影，不进检索正文，解析前剥离。
+  // per-entry 文件附带的 ## Sources 段是人读投影，解析前剥离避免重复入正文；
+  // 其证据内容不丢：entry.evidence 经 memoryEntrySearchText 进检索 chunk。
   const at = text.indexOf(MEMORY_SOURCES_MARKER)
   const clean = at < 0 ? text : text.slice(0, at)
   const { entries } = parseMemoryEntries(clean)
