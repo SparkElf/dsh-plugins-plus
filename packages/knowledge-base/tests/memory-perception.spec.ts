@@ -283,12 +283,12 @@ describe('开关 gate（proactive.enabled 布尔，无状态机）', () => {
     }, { agent: { id: 'guardian-1' } })).rejects.toThrow(/proactive/u)
     // 普通记忆（无 dim）不受开关影响。
     const normal = await tool('memory_record', off).execute({
-      type: 'fact', factKind: 'clarification', key: '普通事实', statement: '普通记忆照常写入',
+      type: 'fact', factKind: 'clarification', key: '普通事实', statement: '普通记忆照常写入', aliases: ['ordinary memory write'],
     }, { agent: { id: 'guardian-1' } })
     expect(normal.ok).toBe(true)
     const on = recordHost(fixture, { proactive: true })
     const observation = await tool('memory_record', on).execute({
-      type: 'fact', factKind: 'clarification', key: '观察', statement: '感知观察', dim: 2, tags: ['friction'],
+      type: 'fact', factKind: 'clarification', key: '观察', statement: '感知观察', dim: 2, tags: ['friction'], aliases: ['perception observation'],
     }, { agent: { id: 'guardian-1' } })
     expect(observation.ok).toBe(true)
     expect(observation.path).toBe(`主动感知/02-行为规律与摩擦/${observation.id as string}.md`)
@@ -478,10 +478,10 @@ describe('F2 回归：增量写入→索引触发链（生产同构 3s 新鲜窗
     await hosts.primeWindow()
     hosts.clock.now += 500
     const dim1 = await tool('memory_record', hosts.record(true)).execute({
-      type: 'fact', factKind: 'clarification', key: '调度网关-dim1', statement: '调度网关主线观察：目标与主线维度', privacy: 'normal', dim: 1,
+      type: 'fact', factKind: 'clarification', key: '调度网关-dim1', statement: '调度网关主线观察：目标与主线维度', privacy: 'normal', dim: 1, aliases: ['scheduling gateway', 'mainline observation'],
     }, { agent: { id: 'guardian-1' } })
     const dim3 = await tool('memory_record', hosts.record(true)).execute({
-      type: 'fact', factKind: 'clarification', key: '调度网关-dim3', statement: '调度网关跨主题观察：队列限流可复用', privacy: 'normal', dim: 3,
+      type: 'fact', factKind: 'clarification', key: '调度网关-dim3', statement: '调度网关跨主题观察：队列限流可复用', privacy: 'normal', dim: 3, aliases: ['scheduling gateway', 'cross-thread observation'],
     }, { agent: { id: 'guardian-1' } })
     expect(dim1.ok).toBe(true)
     expect(dim3.ok).toBe(true)
@@ -501,7 +501,7 @@ describe('F2 回归：增量写入→索引触发链（生产同构 3s 新鲜窗
     const hosts = windowedHosts(fixture)
     await hosts.primeWindow()
     const written = await tool('memory_record', hosts.record(false)).execute({
-      type: 'fact', factKind: 'clarification', key: '调度网关-dim1', statement: '调度网关主线观察：目标与主线维度', privacy: 'normal', dim: 1,
+      type: 'fact', factKind: 'clarification', key: '调度网关-dim1', statement: '调度网关主线观察：目标与主线维度', privacy: 'normal', dim: 1, aliases: ['scheduling gateway', 'mainline observation'],
     }, { agent: { id: 'guardian-1' } })
     expect(written.ok).toBe(true)
     // F2 机制钉死：写入成功但索引未触发，新鲜窗内的搜索用旧快照回答。
@@ -518,7 +518,7 @@ describe('F2 回归：增量写入→索引触发链（生产同构 3s 新鲜窗
     const hosts = windowedHosts(fixture)
     await hosts.primeWindow()
     const written = await tool('memory_record', hosts.record(true)).execute({
-      type: 'fact', factKind: 'clarification', key: '调度网关-normal', statement: '调度网关限流阈值是普通事实', privacy: 'normal',
+      type: 'fact', factKind: 'clarification', key: '调度网关-normal', statement: '调度网关限流阈值是普通事实', privacy: 'normal', aliases: ['scheduling gateway', 'rate limit threshold'],
     }, { agent: { id: 'guardian-1' } })
     expect(written.ok).toBe(true)
     const query = await searchTool(hosts.search).execute({ query: '调度网关', format: 'json' }, {})
@@ -532,10 +532,10 @@ describe('F2 回归：增量写入→索引触发链（生产同构 3s 新鲜窗
     const on = windowedHosts(fixture, { proactive: true })
     await on.primeWindow()
     const dim1 = await tool('memory_record', on.record(true)).execute({
-      type: 'fact', factKind: 'clarification', key: '调度网关-dim1', statement: '调度网关主线观察：目标与主线维度', privacy: 'normal', dim: 1,
+      type: 'fact', factKind: 'clarification', key: '调度网关-dim1', statement: '调度网关主线观察：目标与主线维度', privacy: 'normal', dim: 1, aliases: ['scheduling gateway', 'mainline observation'],
     }, { agent: { id: 'guardian-1' } })
     const normal = await tool('memory_record', on.record(true)).execute({
-      type: 'fact', factKind: 'clarification', key: '调度网关-normal', statement: '调度网关限流阈值是普通事实', privacy: 'normal',
+      type: 'fact', factKind: 'clarification', key: '调度网关-normal', statement: '调度网关限流阈值是普通事实', privacy: 'normal', aliases: ['scheduling gateway', 'rate limit threshold'],
     }, { agent: { id: 'guardian-1' } })
     const off = windowedHosts(fixture, { proactive: false })
     const queryOff = await searchTool(off.search).execute({ query: '调度网关', format: 'json' }, {})
@@ -552,12 +552,12 @@ describe('F2 回归：增量写入→索引触发链（生产同构 3s 新鲜窗
     const host = recordHost(fixture)
     host.indexAfterWrite = async () => { throw new Error('index down') }
     const written = await tool('memory_record', host).execute({
-      type: 'fact', factKind: 'clarification', key: '观察', statement: '感知观察', privacy: 'normal', dim: 2,
+      type: 'fact', factKind: 'clarification', key: '观察', statement: '感知观察', privacy: 'normal', dim: 2, aliases: ['perception observation'],
     }, { agent: { id: 'guardian-1' } })
     expect(written.ok).toBe(true)
     // 旧宿主（无 seam）：写入不受影响，索引由后续搜索兜底。
     const legacy = await tool('memory_record', recordHost(fixture)).execute({
-      type: 'fact', factKind: 'clarification', key: '旧宿主', statement: '无 seam 写入照常', privacy: 'normal', dim: 3,
+      type: 'fact', factKind: 'clarification', key: '旧宿主', statement: '无 seam 写入照常', privacy: 'normal', dim: 3, aliases: ['legacy host write'],
     }, { agent: { id: 'guardian-1' } })
     expect(legacy.ok).toBe(true)
   })

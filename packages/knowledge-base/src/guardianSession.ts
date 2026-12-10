@@ -232,7 +232,7 @@ export function dreamHasExplicitScope(note: string | undefined): boolean {
 
 /** 显式范围指令命中时随 dream 投递下发的范围判定（优先于技能里的活跃启发式）。 */
 export const DREAM_EXPLICIT_SCOPE_DIRECTIVE = [
-  '范围指令（显式枚举，优先于「今天真正活跃」启发式）：本条 dream 的 note 含显式全量枚举/点名会话指令。',
+  '范围指令（显式枚举）：本条 dream 的 note 含显式全量枚举/点名会话指令，绕过「今天真正活跃」启发式，按指令范围处理。',
   '按指令范围全量处理：list_session 分页枚举全部会话（翻完所有页，不止最近一页），或逐个读完点名会话；',
   '历史日期/看似不活跃的会话不得跳过；收尾以指令范围全覆盖为准，并在审计报告已处理数/应处理总数。',
 ].join('\n')
