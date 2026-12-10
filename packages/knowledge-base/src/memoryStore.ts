@@ -596,10 +596,10 @@ const COMMON_PATCH_FIELDS = new Set([
 
 /** Fields `updateEntry` accepts for each type; anything else is a route bug. */
 const PATCH_FIELDS: Record<MemoryType, ReadonlySet<string>> = {
-  preference: new Set([...COMMON_PATCH_FIELDS, 'topic', 'value']),
+  preference: new Set([...COMMON_PATCH_FIELDS, 'topic', 'value', 'aliases']),
   lesson: new Set([...COMMON_PATCH_FIELDS, 'errorSignature', 'context', 'solution', 'appliesTo', 'aliases']),
   episodic: new Set([...COMMON_PATCH_FIELDS, 'summary', 'request', 'outcome', 'sopUsed', 'promotedTo']),
-  fact: new Set([...COMMON_PATCH_FIELDS, 'factKind', 'key', 'statement', 'scope']),
+  fact: new Set([...COMMON_PATCH_FIELDS, 'factKind', 'key', 'statement', 'scope', 'aliases']),
   sop: new Set([...COMMON_PATCH_FIELDS, 'title', 'trigger', 'steps', 'tools', 'successCriteria']),
 }
 
@@ -1056,6 +1056,8 @@ export class MemoryStore {
       merged.createdAt = existing.createdAt
       merged.updatedAt = this.now()
       merged.supersedes = existing.supersedes
+      // 别名并集（lesson 同款）：重复写入补充触发词，不丢已积累的另一语别名。
+      merged.aliases = unionSorted(existing.aliases, candidate.aliases)
       assertValidMemoryEntry(merged)
       const path = await this.writePerEntryFile('preference', merged)
       return { id: merged.id, path, created: false }
@@ -1161,6 +1163,8 @@ export class MemoryStore {
       merged.createdAt = existing.createdAt
       merged.updatedAt = this.now()
       merged.supersedes = existing.supersedes
+      // 别名并集（lesson 同款）：同 statement 重复写入补充触发词，不丢已有别名。
+      merged.aliases = unionSorted(existing.aliases, candidate.aliases)
       assertValidMemoryEntry(merged)
       if (contentKey(merged) === contentKey(existing)) {
         return { id: existing.id, path: existing.path, created: false, conflict: false }

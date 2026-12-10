@@ -32,6 +32,8 @@
 
 枚举今天真正活跃的会话：上次 dream 之后有新增消息或工具事件的会话。读它们的新增消息和工具轨迹，不要只读压缩摘要，也不要凭标题猜内容。读的同时顺带收集规则治理观测（用户负反馈 / rule 未送达），见「规则治理采样」；以及召回反馈信号（S1–S5/E1–E14），见「召回反馈与整理优先」。每轮开始先处理上一轮以来日文档里的【冲突待复核】与【遗忘候选】审计行（候选执行须用户授权）。
 
+**显式枚举指令优先于活跃启发式**：dream 投递的 note 含显式全量枚举指令（如「用 list_session 分页枚举全部会话」）或点名 session ids 时，绕过上面的「今天真正活跃」启发式，按指令范围全量处理——分页翻完所有页枚举全部会话，或逐个读完点名会话；历史日期/看似不活跃的会话不得跳过（一次性导入大量历史会话时，单轮 dream 必须全抽，不能只挑近期活跃的）；收尾以指令范围全覆盖为准，并在审计里报告已处理数/应处理总数。投递消息里随附的「范围指令」行就是此判定。无显式指令时仍按活跃启发式定范围，日常行为不变。
+
 ### 2. 派两个子代理
 
 - **抽取子代理**：按五类记忆整理候选。派它时让它读 `references/extract.md`。
@@ -70,7 +72,7 @@
 - 没读过原会话的人，只读这一条也要能看懂；不写 cryptic 缩写、内部代号或纯结论短句（如「G4 定稿」「采纳 v2」这类离开上下文就不知所云的写法）；
 - 短标题 ≤20 字，但正文不能跟着短：标题承担检索，正文承担理解；
 - 合并旧条目时发现正文不自包含，要把背景、原话意图与结论补全，而不是只改标题；补全依据回到日文档与原始轨迹，不凭空编造。
-- **lesson 与 scene cues 必须带中英别名/同义触发词**：lesson 写入带 `aliases` 数组（中文词 + 对应英文词，如 踩坑/pitfall、教训/lesson、回滚/rollback）；scene 的 cues 同样补中英别名。这是纯 BM25 召回的下限保障，不引新引擎。
+- **lesson、fact、preference 与 scene cues 必须带中英别名/同义触发词**：lesson 写入带 `aliases` 数组（中文词 + 对应英文词，如 踩坑/pitfall、教训/lesson、回滚/rollback）；fact/preference 的 statement/value+正文单语时，`aliases` 必须补另一语别名（中文正文配英文触发词、英文正文配中文触发词，如 汇报风格/reporting style）——工具强制校验，缺另一语覆盖会被拒，被拒时补齐别名重写，不要改写正文凑双语；scene 的 cues 同样补中英别名。aliases 只进检索索引，不进正文展示。这是纯 BM25 召回的下限保障（跨语言召回靠它），不引新引擎。
 
 ### 6. 更新记忆
 
@@ -160,7 +162,7 @@ dream 管道在五类记忆之外承担主动感知的落盘（设计：proactiv
 1. **主线更新**：主线=curated scene 节点。`memory_scenes(create/update)` 写 `type=long_term_thread` + 扩字段：`stage`（exploring/designing/implementing/blocked/done/archived）、`mention_sessions`（提及该主线的会话 id 数组）、`open_questions`、`allow_proactive_work`（是否允许离线预推进）、`last_active_at`（ISO）。新主线 create；推进 update stage/last_active_at；跨 ≥2 会话硬门槛数 mention_sessions（现成可算）。主线/承诺节点是权威节点，无成员也不被空场景归档。
 2. **承诺抽取与核销**：承诺=`type=commitment` 的节点文档 + `due_at`（ISO 截止；null/缺省=无截止），不另建承诺表。输入面门控：只从群聊多方记录/连接器/用户显式输入（明示「我答应过谁/谁答应过我」或粘贴第三方承诺）抽取；1:1 会话无第三方承诺证据不抽（防幻觉）。核销：收到「已完成」投递或确认证据后 update `stage=done`；无证据不核销，标待复核。
 3. **洞察观察落盘**：观察经 `memory_record(dim=1–9)` 写 `主动感知/0N-维度/<id>.md`（fact/episodic 为主，5 类型之一），系统自动并 `tags=[perception, dim-N]`，你按语义补 `insight|cross_thread|friction|blindspot|conflict` 标签，证据锚点进 evidence（≥2 独立信源逐条列）。**交付门控=布尔判**：tags 含 insight/cross_thread 且 ≥2 条独立会话/文档 source_refs 且指向明确工程/决策后果 → 才够格交付（发现卡/简报，由心跳会话裁决）；不满足只作观察存档，永不主动打扰。不设状态机、不打分。观察默认不挂 scene、不进聚类，以 strength=reference 进召回池（BM25 自然降权）；生命周期复用现成 status。
-4. **cue 写入扩写**：条件意图（「以后遇到 X 就 Y」）写普通记忆：`tags=[cue, conditional]`，正文写清条件与动作。写入扩写未来场景触发词：按 lesson 写时 `aliases` 必须含未来场景的中英别名（如 ["部署失败时","部署失败","deployment failure","回滚时机"]）；按 fact 写时条件关键词进 statement。cue 仅普通 pull 召回（不做主动匹配）；核销由你收「已完成」投递执行：once 触发即核销，recurring 核销后不再活跃。
+4. **cue 写入扩写**：条件意图（「以后遇到 X 就 Y」）写普通记忆：`tags=[cue, conditional]`，正文写清条件与动作。写入扩写未来场景触发词：按 lesson 写时 `aliases` 必须含未来场景的中英别名（如 ["部署失败时","部署失败","deployment failure","回滚时机"]）；按 fact 写时条件关键词进 statement，且单语正文同样强制 `aliases` 补另一语（未来场景触发词一并进 aliases）。cue 仅普通 pull 召回（不做主动匹配）；核销由你收「已完成」投递执行：once 触发即核销，recurring 核销后不再活跃。
 5. **开关 gate**：settings `proactive.enabled`（通用设置「启用主动型智能体」，默认 on）off 时：感知观察/cue 停止写入（`memory_record` dim 写入被工具拒绝）、主动感知退出召回；**普通记忆、dream 本身、日常召回完全不受影响**。开关由工具 gate 强制，你不需要先读开关；dim 写入被拒（forbidden）时跳过该观察并记审计，不要改写普通记忆目录绕过。
 
 ## 接收 proactive 投递的处理职责

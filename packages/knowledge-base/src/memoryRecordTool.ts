@@ -158,6 +158,44 @@ async function requireGuardian(
   return { ...caller, ...(sessionId === undefined ? {} : { sessionId }) }
 }
 
+/** Han characters (CJK unified ideographs, incl. extension A and compatibility). */
+const HAN_SCRIPT = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u
+/** Latin letters — the English side of the zh↔en alias pair. */
+const LATIN_SCRIPT = /[A-Za-z]/u
+
+/**
+ * fact/preference 单语正文强制另一语别名（lesson aliases 现成机制的扩展）。
+ *
+ * 纯 trigram/BM25 词面匹配无法跨语言：中文正文的条目英文问法 0 命中（记忆
+ * e2e 评测发现 2）。正文（statement/value + 自由 body）只含一种文字时，
+ * aliases 必须覆盖另一语，否则拒绝写入并指引守护抽取链补别名。双语正文或
+ * 无文字内容（纯数字/符号）不强制；aliases 只进检索投影，不进正文展示。
+ */
+function crossLanguageAliases(
+  type: 'fact' | 'preference',
+  content: string,
+  raw: unknown,
+): string[] | undefined {
+  const aliases = Array.isArray(raw) ? raw as string[] : undefined
+  if (aliases !== undefined && aliases.some(item => typeof item !== 'string' || item.trim() === '')) {
+    throw new KnowledgeToolError('invalid', '"aliases" must be an array of non-empty strings')
+  }
+  const han = HAN_SCRIPT.test(content)
+  const latin = LATIN_SCRIPT.test(content)
+  // Bilingual (or script-less) content already recalls in both languages.
+  if (han === latin) return aliases !== undefined && aliases.length > 0 ? aliases : undefined
+  const covered = (aliases ?? []).some(item => (han ? LATIN_SCRIPT : HAN_SCRIPT).test(item))
+  if (!covered) {
+    throw new KnowledgeToolError(
+      'invalid',
+      `${type} content is ${han ? 'Chinese-only' : 'English-only'}; supply "aliases" with ${han ? 'English' : 'Chinese'} synonym trigger words `
+        + `(bilingual zh+en, e.g. ${han ? '["汇报风格", "reporting style"]' : '["reporting style", "汇报风格"]'}). `
+        + 'Pure word-face BM25 recall cannot cross languages without the other-language alias.',
+    )
+  }
+  return aliases
+}
+
 /** Build one store input from the flat tool arguments. */
 function inputFromArgs(args: Record<string, unknown>): MemoryEntryInput {
   const type = String(args.type ?? '')
@@ -178,7 +216,16 @@ function inputFromArgs(args: Record<string, unknown>): MemoryEntryInput {
   // `status` argument is its own lifecycle and is handled in the sop branch.
   const rowStatus = typeof args.status === 'string' ? { status: args.status as MemoryEntryStatus } : {}
   if (type === 'preference') {
-    return { ...common, ...rowStatus, type, topic: String(args.topic ?? ''), value: String(args.value ?? '') }
+    const value = String(args.value ?? '')
+    const aliases = crossLanguageAliases('preference', `${value}\n${typeof args.body === 'string' ? args.body : ''}`, args.aliases)
+    return {
+      ...common,
+      ...rowStatus,
+      type,
+      topic: String(args.topic ?? ''),
+      value,
+      ...(aliases === undefined ? {} : { aliases }),
+    }
   }
   if (type === 'lesson' || type === 'pitfall') {
     // `pitfall` is the legacy value of `lesson`; writes normalize to lesson.
@@ -212,14 +259,17 @@ function inputFromArgs(args: Record<string, unknown>): MemoryEntryInput {
     }
   }
   if (type === 'fact') {
+    const statement = String(args.statement ?? '')
+    const aliases = crossLanguageAliases('fact', `${statement}\n${typeof args.body === 'string' ? args.body : ''}`, args.aliases)
     return {
       ...common,
       ...rowStatus,
       type,
       factKind: String(args.factKind ?? 'clarification') as never,
       key: String(args.key ?? ''),
-      statement: String(args.statement ?? ''),
+      statement,
       ...(typeof args.scope === 'string' ? { scope: args.scope } : {}),
+      ...(aliases === undefined ? {} : { aliases }),
     }
   }
   if (type === 'sop') {
@@ -272,6 +322,9 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
       description: 'Write one personal-memory entry. Reserved for the memory guardian session. '
         + 'type is preference, lesson, episodic, fact or sop (legacy "pitfall" maps to lesson). Supply the type\'s content fields and optional tags; '
         + 'a lesson MUST carry aliases: bilingual zh+en synonym trigger words that raise BM25 recall. '
+        + 'a fact/preference whose statement/value+body is monolingual MUST carry aliases covering the other language (zh↔en): '
+        + 'Chinese-only content needs English trigger words and English-only content needs Chinese ones, otherwise pure BM25 recall misses cross-language queries; '
+        + 'aliases are index-only and never change the displayed body. '
         + 'the system auto-injects id/createdAt/sourceTime/origin/privacy-default and derives displayTitle, and stamps '
         + 'sourceSession/sourceSeqs from the calling session — do not restate them. The store merges by topic/error '
         + 'signature/fact key, enforces privacy (secret requires credentialRef, never a plaintext secret), writes one '
@@ -293,7 +346,7 @@ export function createMemoryRecordTools(host: MemoryRecordToolHost): ToolDefinit
         context: { type: 'string', description: 'Lesson context.' },
         solution: { type: 'string', description: 'Lesson solution.' },
         appliesTo: { type: 'array', items: { type: 'string' }, description: 'Lesson applicability.' },
-        aliases: { type: 'array', items: { type: 'string' }, description: 'Lesson bilingual (zh+en) aliases / synonym trigger words; required for lesson.' },
+        aliases: { type: 'array', items: { type: 'string' }, description: 'Bilingual (zh+en) aliases / synonym trigger words; required for lesson, and for fact/preference when statement/value+body is monolingual (must cover the other language). Index-only; never rendered into the entry body.' },
         summary: { type: 'string', description: 'Episodic summary.' },
         request: { type: 'string', description: 'Episodic request.' },
         outcome: { type: 'string', description: 'Episodic outcome.' },

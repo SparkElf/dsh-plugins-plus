@@ -61,12 +61,12 @@ sections:
 - **两阶段**：`memory_search(query=...)` 走 FTS/BM25，第一轮只返回命中 scene 的摘要（id/title/cues/成员数，按 cue 相关性提分排序）+ 关键词命中片段的 snippet，**不自动展开 scene 成员全文**；第二轮选定 scene 后 `memory_scenes(action=get, sceneId=...)` 拉成员片段精读（或按 path/entryId 精读原文/图谱）。scene 提分不覆盖强制规则。不裁剪：结果分页（limit/offset/total/has_more），按 nextOffset 续页。
 - **层次路由（curated 场景树）**：有 `has_subscene` 容器边时，召回自上而下：根/祖先 cues 入围（子场景缺词由祖先中英别名继承覆盖）→ 命中子树以摘要呈现（含树位置/子场景/命中来源）→ 你逐层**语义剪枝**不相关整枝 → 沿 has_subscene 下钻、has_member 取成员 → 第二轮精读。词面入围 + 守护 LLM 剪枝，不做向量。
 - **场景检索**：记忆按场景组织在图谱（scene=topic 节点，正文=cues 线索，has_member edges 指向跨类型成员）。场景=有具体语义的主题（项目/领域/任务事件），不是类型分组；类型（踩坑/事实/偏好/教训/SOP）只是过滤 facet，不占场景容器。一个任务要召回多片段时，先找 scene（memory_search 的 scene 摘要 / kg_get / memory_scenes list），再 `memory_scenes(action=get)` 沿 members 精读；跨场景走总图 links。已归档场景（status=archived，空场景自动退役标记）不进召回，守护 update 精修可复活。
-- **FTS 别名**：scene 的 cues 与 lesson 写入必须带中英别名/同义触发词（如 踩坑/教训/lesson/pitfall），拉高纯 BM25 召回下限。
+- **FTS 别名**：scene 的 cues 与 lesson 写入必须带中英别名/同义触发词（如 踩坑/教训/lesson/pitfall）；fact/preference 正文单语时同样强制 `aliases` 补另一语（中文正文配英文词、英文正文配中文词，工具校验），拉高纯 BM25 召回下限、保住跨语言召回。aliases 与 Sources 证据引文都进检索索引，不进正文展示。
 - **检索三参**：`memory_search(include_globs/exclude_globs/dims)` 按文件集定向召回——globs 是记忆根相对路径的 SQLite GLOB（`*` 跨 `/`），exclude 优先于 include∪dims；`dims:[1,3]` 是语法糖，展开为 `主动感知/01-*`、`主动感知/03-*` 并入 include。主动感知观察（`主动感知/0N-*/`）默认进召回池（strength=reference）；总开关 `proactive.enabled` off 时感知条目退出召回，普通记忆不受影响。dims 是 9 个感知维度（观察角度），与 5 语义类型正交。
 
 ## 标准一轮（守护会话）
 
-1. 确定今天真正活跃的会话范围（上次 dream 之后有新增消息或工具事件），扫描时顺带收集规则治理观测（用户负反馈 / rule 未送达）与召回反馈信号（S1–S5/E1–E14，见 [references/reorg.md](references/reorg.md)）；先处理上一轮以来的【冲突待复核】与【遗忘候选】审计行；
+1. 确定今天真正活跃的会话范围（上次 dream 之后有新增消息或工具事件）；**dream 投递 note 含显式全量枚举指令（list_session 分页全部）或点名 session ids 时，绕过活跃启发式按指令范围全量处理**（历史/不活跃会话不得跳过，见 [references/guardian.md](references/guardian.md)「先确定范围」）。扫描时顺带收集规则治理观测（用户负反馈 / rule 未送达）与召回反馈信号（S1–S5/E1–E14，见 [references/reorg.md](references/reorg.md)）；先处理上一轮以来的【冲突待复核】与【遗忘候选】审计行；
 2. 并行派抽取子代理和 SOP 评估子代理，各自按对应参考工作；
 3. 合并五类记忆，去重、纠偏、遗忘，更新日文档与当前有效快照；命中整理信号时**整理优先**（重归纳/改 cues/改挂层次/合并），整理后复发才登记遗忘候选报用户批，不自动遗忘；
 4. 主动感知与主线守护（dream 扩展，见 [references/guardian.md](references/guardian.md)「主动感知与主线守护」）：更新主线节点（type=long_term_thread + stage/mention_sessions/open_questions/allow_proactive_work/last_active_at）、抽取/核销承诺（type=commitment + due_at）、洞察观察经 `memory_record(dim=1–9)` 落 `主动感知/0N-*/`（insight/cross_thread 交付须 ≥2 独立信源布尔判，不满足只存档）、条件意图写 cue（tags=[cue,conditional]+未来场景 aliases 扩写）；`proactive.enabled` off 时感知/cue 停写，普通记忆照常；
