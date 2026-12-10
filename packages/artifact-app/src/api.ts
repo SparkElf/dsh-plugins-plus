@@ -206,7 +206,7 @@ export class ArtifactApi {
   }
 
   /** Replace one app's grants. */
-  putGrants(id: string, grants: GrantInput[]): Promise<{ ownerId: string; grants: GrantInput[] }> {
+  putGrants(id: string, grants: GrantInput[]): Promise<{ success: boolean; count: number }> {
     return this.request('/api/artifact-apps/' + encodeURIComponent(id) + '/grants', { method: 'PUT', body: JSON.stringify({ grants }) })
   }
 

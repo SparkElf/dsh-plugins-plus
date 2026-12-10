@@ -1,6 +1,6 @@
 {
   "name": "@sparkelf/dsh-artifact-app",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "icon": "./icon.svg",
   "description": "DataOps cockpit artifacts in the DSH right sidebar: templates, render host, SSE open bridge and model tools.",
   "type": "module",
@@ -78,6 +78,7 @@
     "@deepseek-ai/dsh-skill": "0.1.7-rc.2",
     "@deepseek-ai/dsh-tools": "0.1.7-rc.2",
     "@deepseek-ai/dsh-user-approval": "0.1.7-rc.2",
+    "@deepseek-ai/dsh-util-values": "0.1.7-rc.2",
     "@types/node": "^22.0.0",
     "@types/react": "~18.3.1",
     "@types/react-dom": "^18.3.0",

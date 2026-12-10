@@ -17,6 +17,7 @@ import { packTemplateDir } from './client/pack.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { ArtifactApi, type GrantInput } from './api.ts'
 import type { Config } from './config.ts'
+import { losslessJson } from './lossless-json.ts'
 import { SHARE_VIEW_PATH } from './share-routes.ts'
 import { ShareStore, shareStatus, type ShareRecord } from './shares.ts'
 import { assertCockpitHtml } from './templates.ts'
@@ -428,7 +429,10 @@ export function registerCockpitTools(deps: ToolDeps): void {
         return { principalType, principalId: grant.principal_id, action }
       })
       const result = await api.putGrants(args.cockpit_id, grants)
-      return toolJson({ ok: true, ownerId: result.ownerId, grants: result.grants })
+      // The backend answers a grant replacement with { success, count }, not the owner/grant list
+      // a read returns; copying absent fields would leave undefined values the Host tool-output
+      // snapshot rejects. Report the real count and normalize the answer to lossless JSON.
+      return toolJson(losslessJson({ ok: true, count: result.count }))
     },
   })), 'artifact-app: cockpit grant tool')
 
